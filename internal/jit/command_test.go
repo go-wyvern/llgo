@@ -35,6 +35,43 @@ define i32 @main(i32 %argc, ptr %argv) {
   ret i32 %answer
 }`
 
+// Record the actual addresses submitted to the collector. A constructor
+// checks them before main and an exit handler checks the program stays mapped.
+const rootProbe = `
+extern int puts(const char *);
+extern int atexit(void (*)(void));
+extern long entry_slot, main_slot;
+static long archive_slot;
+static const long read_only = 42;
+static int prepared, seen;
+void prepare_gc(void) { ++prepared; }
+void GC_add_roots(void *start, void *end) {
+  unsigned long lo = (unsigned long)start, hi = (unsigned long)end;
+  #define COVERS(p) (lo <= (unsigned long)(p) && (unsigned long)(p) < hi)
+  if (prepared != 1 || lo >= hi || COVERS(&prepare_gc) || COVERS(&read_only)) seen |= 8;
+  if (COVERS(&entry_slot)) seen |= 1;
+  if (COVERS(&main_slot)) seen |= 2;
+  if (COVERS(&archive_slot)) seen |= 4;
+}
+static void finish(void) { if (seen == 7) puts("alive"); }
+int check_roots(void) { return seen == 7 && atexit(finish) == 0 ? 42 : 1; }
+`
+
+const rootEntry = `
+@entry_slot = global i64 1
+@result = internal global i32 0
+@llvm.global_ctors = appending global [1 x {i32, ptr, ptr}] [{i32, ptr, ptr} {i32 65535, ptr @init, ptr null}]
+declare i32 @check_roots()
+define internal void @init() {
+  %code = call i32 @check_roots()
+  store i32 %code, ptr @result
+  ret void
+}
+define i32 @main(i32, ptr) {
+  %code = load i32, ptr @result
+  ret i32 %code
+}`
+
 func TestRunner(t *testing.T) {
 	dir := t.TempDir()
 	runner := filepath.Join(dir, "llgo-jit")
@@ -61,12 +98,15 @@ func TestRunner(t *testing.T) {
 	if err := os.WriteFile(invalid, []byte("not an archive"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	roots := filepath.Join(dir, "roots.a")
+	tool(t, "", filepath.Join(bin, "llvm-ar"), "rcs", roots, compile("roots", rootProbe))
 	bitcode := tool(t, callArchive, filepath.Join(bin, "llvm-as"), "-o", "-", "-")
 
 	for _, tc := range []struct {
 		name      string
 		module    []byte
 		main      []byte
+		gcInit    string
 		libraries []string
 		archives  []string
 		status    int
@@ -76,6 +116,11 @@ func TestRunner(t *testing.T) {
 		{name: "IR", module: []byte(callArchive), archives: []string{archive}, status: 42},
 		{name: "bitcode", module: bitcode, archives: []string{archive}, status: 42},
 		{name: "two modules", module: bitcode, main: []byte("define i32 @archive_value(i32) { ret i32 42 }"), status: 42},
+		{name: "roots before constructors", module: []byte(rootEntry), main: []byte("@main_slot = global i64 0"),
+			gcInit: "prepare_gc", archives: []string{roots}, status: 42, stdout: "alive\n"},
+		{name: "missing GC initializer", module: bitcode, archives: []string{archive}, gcInit: "missing_gc", status: 1, wantErr: "missing_gc"},
+		{name: "missing collector", module: []byte("define void @prepare_gc() { ret void }\ndefine i32 @main(i32, ptr) { ret i32 0 }"),
+			gcInit: "prepare_gc", status: 1, wantErr: "GC_add_roots"},
 		{name: "invalid second module", module: bitcode, main: []byte("invalid IR"), status: 1, wantErr: "error:"},
 		{name: "invalid split", main: bitcode, status: 1, wantErr: "invalid entry module size"},
 		{name: "missing library", module: bitcode, libraries: []string{filepath.Join(dir, "missing.dylib")}, status: 1, wantErr: "missing.dylib"},
@@ -126,7 +171,7 @@ define i32 @main(i32, ptr) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			program := Program{Entry: tc.module, Main: tc.main, Archives: tc.archives, Libraries: tc.libraries}
+			program := Program{Entry: tc.module, Main: tc.main, GCInit: tc.gcInit, Archives: tc.archives, Libraries: tc.libraries}
 			cmd := program.Command(ctx, runner, "demo", "hello world")
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr

@@ -15,6 +15,9 @@ import (
 type Program struct {
 	Entry, Main         []byte
 	Archives, Libraries []string
+	// GCInit names the optional allocation-free LLGo function that configures
+	// BDWGC before the runner registers writable program memory.
+	GCInit string
 }
 
 // Command passes name and args to the C entry as argv. The runner returns its
@@ -28,6 +31,9 @@ func (p Program) Command(ctx context.Context, runner, name string, args ...strin
 		// LLVM modules owned by different compilation contexts.
 		argv = append(argv, "--entry-size="+strconv.Itoa(len(p.Entry)))
 		input = io.MultiReader(input, bytes.NewReader(p.Main))
+	}
+	if p.GCInit != "" {
+		argv = append(argv, "--gc-init="+p.GCInit)
 	}
 	argv = append(argv, p.Archives...)
 	for _, path := range p.Libraries {

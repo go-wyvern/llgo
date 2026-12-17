@@ -165,7 +165,8 @@ func genMainModule(ctx *context, rtPkgPath string, pkg *packages.Package, cfg *g
 
 	wasmRuntimeScheduler := needsWasmRuntimeScheduler(ctx)
 	var gcInit llssa.Function
-	if cfg.rtInit {
+	// The JIT runner calls InitGC before publishing its root ranges.
+	if cfg.rtInit && ctx.buildConf.jit == nil {
 		gcInit = declareNoArgFunc(mainPkg, rtPkgPath+".InitGC")
 	}
 	var rtInit llssa.Function

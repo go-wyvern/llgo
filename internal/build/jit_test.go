@@ -6,6 +6,7 @@ import (
 	"bytes"
 	stdcontext "context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,9 +14,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/xgo-dev/llgo/internal/env"
 )
 
-func TestJITPipeline(t *testing.T) {
+func buildJITRunner(t *testing.T) string {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("builds the native ORC runner and a complete LLGo program")
 	}
@@ -34,7 +38,11 @@ func TestJITPipeline(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build runner: %v\n%s", err, out)
 	}
+	return runner
+}
 
+func TestJITPipeline(t *testing.T) {
+	runner := buildJITRunner(t)
 	const source = `package main
 import "example.com/multibuild/dep"
 func init() { println("main.init") }
@@ -142,4 +150,133 @@ func TestJITLibraries(t *testing.T) {
 	if _, err := jitLibraries(dir, []string{"-framework", "CoreFoundation"}); err == nil {
 		t.Fatal("accepted unsupported linker inputs")
 	}
+}
+
+func TestJITRuntime(t *testing.T) {
+	runner := buildJITRunner(t)
+	run := func(t *testing.T, dir string) ([]Package, string, error) {
+		t.Helper()
+		ctx, cancel := stdcontext.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		var output bytes.Buffer
+		pkgs, err := RunJIT(ctx, runner, dir, []string{"."}, &output, &output)
+		return pkgs, output.String(), err
+	}
+
+	t.Run("global roots", func(t *testing.T) {
+		dir := writeMultiBuildModule(t, map[string]string{
+			"dep/dep.go": `package dep
+
+type Payload [128]uintptr
+var held *Payload
+
+func Store() { held = &Payload{0: 41, 127: 42} }
+func Check() bool { return held[0] == 41 && held[127] == 42 }
+`,
+			"main.go": `package main
+
+import (
+	"runtime"
+	"example.com/multibuild/dep"
+)
+
+var held, scratch *dep.Payload
+
+func publish(done chan struct{}) {
+	// Exit the producing thread so a stale stack slot cannot keep either
+	// payload alive. Their only owners are the two package globals.
+	runtime.LockOSThread()
+	held = &dep.Payload{0: 17, 127: 18}
+	dep.Store()
+	close(done)
+}
+
+func main() {
+	before := runtime.NumGoroutine()
+	done := make(chan struct{})
+	go publish(done)
+	<-done
+	for runtime.NumGoroutine() > before { runtime.Gosched() }
+
+	for n := 0; n < 10; n++ {
+		runtime.GC()
+		for i := 0; i < 8192; i++ {
+			scratch = &dep.Payload{0: 99, 127: 100}
+		}
+	}
+	println("main", held[0], held[127], "dep", dep.Check())
+}
+`,
+		})
+		for _, warm := range []bool{false, true} {
+			pkgs, out, err := run(t, dir)
+			if err != nil || out != "main 17 18 dep true\n" {
+				t.Fatalf("warm=%v: JIT global roots: %v\n%s", warm, err, out)
+			}
+			dep := findPkg(pkgs, "example.com/multibuild/dep")
+			if dep == nil || dep.ArchiveFile == "" || dep.CacheHit != warm {
+				t.Fatalf("expected dependency archive with cache hit = %v", warm)
+			}
+		}
+	})
+
+	t.Run("thread local state and recovery", func(t *testing.T) {
+		// Only runtime and standard library packages can declare LLGo TLS.
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "go.mod"), "module "+env.LLGoRuntimePkg+"/_test/jittls\n\ngo 1.27.0\n")
+		writeFile(t, filepath.Join(dir, "main.go"), `package main
+
+import "runtime"
+
+//llgointernal:tls
+var local int
+
+type operation interface { Apply(int) int }
+type add int
+func (a add) Apply(n int) int { return int(a) + n }
+
+func worker(op operation, reply chan int) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if local != 0 { panic("shared TLS") }
+	local = 9
+	defer func() {
+		if recover() != "expected" { panic("failed to recover") }
+		reply <- op.Apply(local)
+	}()
+	runtime.GC()
+	panic("expected")
+}
+
+func main() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	local = 7
+	reply := make(chan int)
+	offset := 33
+	go func() { worker(add(offset), reply) }()
+	n := <-reply
+	println("main", local, "worker", n)
+}
+`)
+		if _, out, err := run(t, dir); err != nil || out != "main 7 worker 42\n" {
+			t.Fatalf("JIT thread state: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("unrecovered panic", func(t *testing.T) {
+		dir := writeMultiBuildModule(t, map[string]string{
+			"main.go": `package main
+func main() {
+	defer println("cleanup")
+	panic("jit unhandled")
+}
+`,
+		})
+		_, out, err := run(t, dir)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(out, "cleanup\npanic: jit unhandled\n") {
+			t.Fatalf("JIT unrecovered panic: %v\n%s", err, out)
+		}
+	})
 }
