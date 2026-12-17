@@ -4,6 +4,7 @@ package main
 import (
 	"runtime"
 	"syscall/js"
+	_ "time"
 
 	"github.com/xgo-dev/llgo/interp"
 	"github.com/xgo-dev/llgo/interp/testdata/dynamic/shared"
@@ -21,19 +22,23 @@ func main() {
 		shared.Current.Value = 30 + round
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		code, err := ctx.RunIR(ir)
+		module, err := ctx.StartModule(ir)
 		if err != nil {
 			panic(err)
 		}
-		if code != 0 {
-			panic("side module exited unsuccessfully")
+		runtime.GC()
+		if shared.Send(1) != 41 || shared.Send(1) != 42 {
+			panic("callback did not resume")
 		}
+		shared.Stop()
+		module.Close()
+		module.Close()
 		if shared.Current.Value != 42+round || shared.Initialized != 1 {
 			panic("script did not mutate host data")
 		}
 		runtime.ReadMemStats(&after)
 		// The side module explicitly collects five times and allocates
-		// two large objects. A separate runtime would hide these counters.
+		// a series of large objects. A separate runtime would hide these counters.
 		if after.NumGC < before.NumGC+5 || after.TotalAlloc < before.TotalAlloc+(2<<20) {
 			panic("side module did not use host GC")
 		}

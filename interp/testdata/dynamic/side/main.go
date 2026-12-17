@@ -2,6 +2,7 @@ package main
 
 import (
 	"runtime"
+	"time"
 
 	"github.com/xgo-dev/llgo/interp/testdata/dynamic/shared"
 )
@@ -75,6 +76,14 @@ func main() {
 		panic("live objects collected")
 	}
 	check()
+	total := 40
+	shared.Subscribe(func(delta int) int {
+		local := delta
+		done := make(chan int)
+		go func() { runtime.Gosched(); time.Sleep(time.Millisecond); done <- local }()
+		total += <-done
+		return total
+	})
 	runtime.GC()
 	runtime.GC()
 	// The collector is conservative. Some stale addresses can remain on

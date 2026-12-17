@@ -27,29 +27,77 @@ func moduleCall(index uintptr) {
 }
 
 func (c *Context) runJSModule(ir []byte) (int, error) {
+	m, err := c.StartModule(ir)
+	if err != nil {
+		if c.runContext().Err() != nil {
+			return -1, err
+		}
+		return 2, err
+	}
+	m.Close()
+	return 0, nil
+}
+
+// Module owns a dynamic package's globals and function table entries.
+type Module struct {
+	handle js.Value
+	base   unsafe.Pointer
+	once   sync.Once
+}
+
+// Close releases the module. First stop its goroutines, unsubscribe its event
+// handlers and wait for active callbacks to return. Close is idempotent.
+func (m *Module) Close() {
+	m.once.Do(func() {
+		m.handle.Call("close")
+		moduleRoots.Delete(m.base)
+		m.base = nil
+		m.handle = js.Undefined()
+	})
+}
+
+// StartModule runs a trusted package and keeps it linked after main returns.
+// Use this instead of RunIR when the host retains callbacks from the script.
+// The caller owns the returned module and is responsible for calling Close.
+func (c *Context) StartModule(ir []byte) (module *Module, err error) {
+	if c.Target != TargetJSModule {
+		return nil, ErrUnsupported
+	}
+	if err := c.checkMode(); err != nil {
+		return nil, err
+	}
+
 	if err := c.runContext().Err(); err != nil {
-		return -1, err
+		return nil, err
 	}
 	info, err := jsimage.Layout(ir)
 	if err != nil {
-		return 2, err
+		return nil, err
 	}
 	const word = uint32(unsafe.Sizeof(unsafe.Pointer(nil)))
 	roots := make([]unsafe.Pointer, (info.Memory+info.MemoryAlign+word-1)/word)
 	base := unsafe.Pointer(&roots[0])
 	moduleRoots.Store(base, roots)
-	defer moduleRoots.Delete(base)
+	defer func() {
+		if module == nil {
+			moduleRoots.Delete(base)
+		}
+	}()
 	mask := uintptr(info.MemoryAlign - 1)
 	ptr := (uintptr(base) + mask) &^ mask
 	handle, err := loadModule(ir, info, ptr)
 	if err != nil {
-		return 2, err
+		return nil, err
 	}
-	defer handle.Call("close")
+	defer func() {
+		if module == nil {
+			handle.Call("close")
+		}
+	}()
 	entry := uintptr(handle.Get("entry").Int())
 	moduleCall(entry)
 	moduleCall(entry + 1)
-	return 0, nil
+	return &Module{base: base, handle: handle}, nil
 }
 
 func loadModule(ir []byte, info jsimage.ModuleLayout, ptr uintptr) (v js.Value, err error) {

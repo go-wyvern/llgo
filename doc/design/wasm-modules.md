@@ -54,3 +54,17 @@ before applying the data relocations. This preserves named types and the
 method-signature identities used for Go interface matching. The test passes
 an embedded Go type to the host, uses reflection to clone it, calls a
 promoted method through a host interface and checks the result in the script.
+
+## 3.8.4
+
+Use `ctx.StartModule(ir)` on a dynamic LLGo host if a script registers
+callbacks that outlive its main function. The returned module retains the
+data and table slots. After the host has unsubscribed callbacks and stopped
+the script's goroutines, call `module.Close()`. Close is idempotent and does
+not cancel running Go code. `RunIR` is for the synchronous lifetime, including
+a main that owns an event loop. It releases the module on return.
+
+The host fixture runs GC after main returns and invokes the same captured
+closure twice. A channel, goroutine and timer force the shared scheduler to
+suspend and resume the callback. The test then unsubscribes and closes
+before repeating with fresh globals.

@@ -34,3 +34,10 @@ func Clone(v any) any {
 
 //go:noinline
 func IsCurrent(x any) bool { p, ok := x.(*Counter); return ok && p == &Current }
+
+// Host registration and dispatch in different turns of the scheduler.
+var pending func(int) int
+
+func Subscribe(f func(int) int) { pending = f }
+func Send(n int) int            { return pending(n) }
+func Stop()                     { pending = nil }
