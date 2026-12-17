@@ -57,8 +57,42 @@ rejects an unresolved import.
 
 This experiment consumes stdin for bitcode. It rejects native objects in
 the main package and linker arguments outside the supported `-Ldir` and
-`-lname` forms. GC roots for JIT data still need the stage 3 lifetime work.
-Use only trusted test programs.
+`-lname` forms. Use only trusted test programs.
+
+## Stage 3 runtime lifetime
+
+BDWGC discovers native image globals through the system loader. JITLink
+allocations need explicit registration. The [root tracker](../../internal/jit/runner/gc_roots.h)
+observes the program's JITDylib, including the entry, main package, runtime
+and every dependency archive member that ORC extracts. It records final
+addresses after fixups and accepts the ranges only after successful emission.
+It coalesces adjacent and overlapping writable data ranges and skips
+temporary storage, executable sections and Mach-O `__TEXT` metadata.
+
+When the program needs the runtime, the compiler passes its allocation-free
+`InitGC` symbol via `--gc-init`. The runner calls it once on the main thread
+before `GC_add_roots` can start the collector. It publishes all ready ranges
+before ORC constructors or Go package initialization. Later materializations
+register their ranges as they finish. The runner uses native Mach-O TLS for
+both generated IR and the compiled archives.
+
+The runner retains the JIT through process exit. Goroutines and exit handlers
+can still use its code and data after main returns. BDWGC may merge adjacent
+roots, so the runner leaves their removal and memory reclamation to process
+exit. This lifetime assumes one program per process. A persistent session
+would need a separate unloading protocol.
+
+Run the native and Go runtime regressions on Darwin/arm64 with LLVM 23.
+
+```sh
+LLGO_ROOT="$PWD" go test -count=1 ./internal/jit ./internal/build -run '^(TestRunner|TestJITRuntime)$'
+```
+
+The tests check root registration before constructors, access from an exit
+handler and pointers held only in main and dependency globals after the
+producer goroutine exits. They also exercise forced collections, allocation
+churn, TLS isolation, closures, channels, interface calls, deferred recovery
+and an unrecovered panic with exit status 2.
 
 ## Execution model
 
@@ -154,9 +188,8 @@ globals.
   nonempty arguments and `os.Executable`.
 - A goroutine stored a heap object in a global and exited. The object lost
   its value after forced GC until the global was registered with
-  [BDWGC](../../runtime/internal/clite/bdwgc/bdwgc.go). Repeat this test with
-  a dependency as the sole owner. Do not assume adjacent registered ranges
-  can be removed individually.
+  [BDWGC](../../runtime/internal/clite/bdwgc/bdwgc.go). The stage 3 regression
+  covers both main and dependency globals on cold and warm caches.
 
 A later REPL proposal should specify incremental type checking, declaration
 identity, one-time initialization, variable persistence and what happens to

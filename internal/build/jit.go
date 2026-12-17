@@ -13,6 +13,7 @@ import (
 
 	"github.com/xgo-dev/llgo/internal/jit"
 	"github.com/xgo-dev/llgo/internal/packages"
+	llssa "github.com/xgo-dev/llgo/ssa"
 	gllvm "github.com/xgo-dev/llvm"
 )
 
@@ -70,6 +71,9 @@ func runJITProgram(ctx *context, pkg *packages.Package, allPkgs []Package) error
 		Main:      jitBitcode(main.LPkg.Module()),
 		Archives:  prep.archiveInputs,
 		Libraries: libs,
+	}
+	if prep.gen.rtInit {
+		program.GCInit = llssa.PkgRuntime + ".InitGC"
 	}
 	run := ctx.buildConf.jit
 	cmd := program.Command(run.ctx, run.runner, pkg.PkgPath)

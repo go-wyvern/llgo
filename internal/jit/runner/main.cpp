@@ -1,5 +1,6 @@
 // A one-shot native executor. Keep the compiler's Go runtime out of the
 // process that will host the LLGo runtime.
+#include "gc_roots.h"
 #include "llvm/ExecutionEngine/Orc/ExecutionUtils.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/IR/Module.h"
@@ -57,8 +58,13 @@ static Expected<int> run(MemoryBufferRef Input, ArrayRef<char *> Inputs,
                          int Argc, char **Argv) {
   LLJITBuilder Builder;
 #ifdef LLGO_ORC_RUNTIME
-  // Mach-O thread-local variables in the LLGo runtime need native TLV
-  // support, which is provided by the matching compiler-rt ORC archive.
+  // Use the same Mach-O thread-local ABI for IR and native archives.
+  // The default JIT target would call __emutls_get_address from the IR.
+  auto Target = JITTargetMachineBuilder::detectHost();
+  if (!Target)
+    return Target.takeError();
+  Target->getOptions().EmulatedTLS = false;
+  Builder.setJITTargetMachineBuilder(std::move(*Target));
   Builder.setPlatformSetUp(ExecutorNativePlatform(LLGO_ORC_RUNTIME));
 #endif
   auto JIT = Builder.create();
@@ -73,12 +79,17 @@ static Expected<int> run(MemoryBufferRef Input, ArrayRef<char *> Inputs,
 
   auto &JD = J.getMainJITDylib();
   size_t EntrySize = 0;
+  StringRef GCInit;
   for (const auto *Arg : Inputs) {
     StringRef Path(Arg);
     if (Path.consume_front("--entry-size=")) {
       if (EntrySize || Path.getAsInteger(10, EntrySize) || !EntrySize ||
           EntrySize >= Input.getBufferSize())
         return createStringError("invalid entry module size");
+    } else if (Path.consume_front("--gc-init=")) {
+      if (!GCInit.empty() || Path.empty())
+        return createStringError("invalid GC initializer");
+      GCInit = Path;
     } else if (Path.consume_front("--dylib=")) {
       auto Generator = DynamicLibrarySearchGenerator::Load(
           Path.str().c_str(), J.getDataLayout().getGlobalPrefix());
@@ -92,6 +103,15 @@ static Expected<int> run(MemoryBufferRef Input, ArrayRef<char *> Inputs,
         return Generator.takeError();
       JD.addGenerator(std::move(*Generator));
     }
+  }
+
+  std::shared_ptr<llgo::GCRoots> Roots;
+  if (!GCInit.empty()) {
+    auto *Layer = dyn_cast<ObjectLinkingLayer>(&J.getObjLinkingLayer());
+    if (!Layer)
+      return createStringError("GC registration requires JITLink");
+    Roots = std::make_shared<llgo::GCRoots>(JD);
+    Layer->addPlugin(Roots);
   }
 
   auto AddModule = [&](MemoryBufferRef Buffer, bool IsEntry) -> Error {
@@ -113,6 +133,22 @@ static Expected<int> run(MemoryBufferRef Input, ArrayRef<char *> Inputs,
   auto Entry = J.lookup("main");
   if (!Entry)
     return Entry.takeError();
+  if (Roots) {
+    auto Configure = J.lookup(GCInit);
+    if (!Configure)
+      return Configure.takeError();
+    auto AddRoots = J.lookup("GC_add_roots");
+    if (!AddRoots)
+      return AddRoots.takeError();
+
+    // GC_add_roots can initialize BDWGC. Run LLGo's allocation-free
+    // marker configuration first on the main thread.
+    Configure->toPtr<void()>()();
+    // BDWGC may merge root ranges. Keep the code and data mapped until
+    // process exit, including while other goroutines and exit handlers run.
+    JIT->release();
+    Roots->activate(AddRoots->toPtr<void(void *, void *)>());
+  }
   if (auto Err = J.initialize(JD))
     return std::move(Err);
   int Status = Entry->toPtr<int(int, char **)>()(Argc, Argv);
@@ -126,8 +162,8 @@ int main(int argc, char **argv) {
   while (Sep < argc && StringRef(argv[Sep]) != "--")
     ++Sep;
   if (Sep + 1 >= argc) {
-    errs() << "usage: llgo-jit [--entry-size=N] [archive ...] [--dylib=path "
-              "...] -- program [args ...]\n";
+    errs() << "usage: llgo-jit [--entry-size=N] [--gc-init=symbol] "
+              "[archive ...] [--dylib=path ...] -- program [args ...]\n";
     return 1;
   }
 
