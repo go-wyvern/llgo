@@ -11,6 +11,7 @@ import (
 	"syscall/js"
 
 	"github.com/xgo-dev/llgo/interp"
+	"github.com/xgo-dev/llgo/interp/internal/jsimage"
 )
 
 type actor struct {
@@ -40,6 +41,19 @@ func main() {
 	input := js.Global().Get("gameIR")
 	ir := make([]byte, input.Length())
 	js.CopyBytesToGo(ir, input)
+	// A valid container can still contain a module rejected by the browser.
+	// The async factory must settle on rejection and permit another run.
+	_, factory, err := jsimage.Decode(ir)
+	if err != nil {
+		panic(err)
+	}
+	invalid, err := jsimage.Encode([]byte("\x00asm\x01\x00\x00\x00\xff"), factory)
+	if err != nil {
+		panic(err)
+	}
+	if code, err := interp.NewContext().RunIR(invalid); code != 2 || err == nil || !strings.Contains(err.Error(), "CompileError") {
+		panic(fmt.Sprintf("invalid module: code=%d err=%v", code, err))
+	}
 	for _, mode := range []string{
 		"first", "second", "panic", "exit", "missing", "wrong", "cancel",
 		"events", "eventpanic", "eventlastpanic", "eventexit", "eventhostpanic",

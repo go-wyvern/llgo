@@ -142,6 +142,11 @@ const files = require("fs");
 delete globalThis.fs;
 require("./wasm_exec.js");
 globalThis.gameIR = new Uint8Array(files.readFileSync("game.llgo"));
+// Browser main threads reject synchronous construction for large guests.
+// Enforce that restriction for all guest sizes, including the small CI image.
+WebAssembly.Instance = new Proxy(WebAssembly.Instance, {
+  construct() { throw new Error("synchronous WebAssembly.Instance"); }
+});
 const go = new Go();
 WebAssembly.instantiate(files.readFileSync("host.wasm"),go.importObject)
   .then(({instance}) => go.run(instance))
