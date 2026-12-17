@@ -41,3 +41,12 @@ var pending func(int) int
 func Subscribe(f func(int) int) { pending = f }
 func Send(n int) int            { return pending(n) }
 func Stop()                     { pending = nil }
+
+//go:noinline
+func Bytes(v any) bool {
+	b, ok := v.([]byte)
+	return ok && len(b) == 1 && b[0] == 42
+}
+
+//go:noinline
+func Raise(v any) { panic(v) }

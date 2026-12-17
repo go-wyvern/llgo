@@ -76,12 +76,12 @@ func BuildJSModule(dir, name string, source, host []byte) ([]byte, error) {
 	}
 	raw := filepath.Join(temp, "raw.wasm")
 	for _, cmd := range []*exec.Cmd{
-		exec.Command(clang, "-target", "wasm32-unknown-emscripten", "-O1", "-fPIC", "-c", ir, "-o", obj),
+		exec.Command(clang, "-target", "wasm32-unknown-emscripten", "-O1", "-fPIC", "-fwasm-exceptions", "-mllvm", "-wasm-enable-sjlj", "-c", ir, "-o", obj),
 		exec.Command(ld, "--experimental-pic", "-shared", "--no-entry", "--allow-undefined",
 			"--export=main.main", "--export=main.init", "--gc-sections", obj, "-o", raw),
 		// Asyncify must use the same state and stack while unwinding through
 		// a call into the main module, including a yielding runtime.GC.
-		exec.Command(opt, raw, "--enable-mutable-globals", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue", "--asyncify", "--pass-arg=asyncify-import-globals", "-O2", "-o", out),
+		exec.Command(opt, raw, "--enable-exception-handling", "--enable-mutable-globals", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue", "--asyncify", "--pass-arg=asyncify-import-globals", "-O2", "-o", out),
 	} {
 		if log, err := cmd.CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("llgo: %s: %w\n%s", cmd.Path, err, log)
@@ -102,6 +102,7 @@ func emitJSModuleIR(inv Invocation, path string, globals map[string]bool) error 
 	mod := pkg.Module()
 	mod.SetTarget(pkg.Prog.Target().Spec().Triple)
 	mod.SetDataLayout(pkg.Prog.DataLayout())
+	setWasmEHFeatures(mod, false)
 	for _, name := range []string{"main.init", "main.main"} {
 		if fn := mod.NamedFunction(name); fn.IsNil() || fn.BasicBlocksCount() == 0 {
 			return fmt.Errorf("llgo: script is missing %s", name)

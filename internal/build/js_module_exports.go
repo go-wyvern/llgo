@@ -61,7 +61,7 @@ func jsModulePackageSymbol(name string, packages []string) bool {
 		if strings.HasPrefix(base, "_llgo_func$") && !strings.HasSuffix(base, "$params") {
 			return true
 		}
-		if strings.HasPrefix(base, "_llgo_") && !strings.ContainsAny(base, ".$/") {
+		if strings.Contains(base, "_llgo_") && !strings.ContainsAny(base, ".$/") {
 			return true
 		}
 	}

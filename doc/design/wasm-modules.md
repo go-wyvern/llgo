@@ -91,5 +91,24 @@ return ctx.CompileIR("main.go", src)
 ```
 
 The optional single-worker fiber cache now also supports matching custom
-stack sizes up to 512 KiB. At most four stack pairs are retained. Select
+stack sizes up to 512 KiB. At most sixteen cleared stack pairs are retained (up to 16 MiB). Select
 the stack budget at host build time. The default is unchanged.
+
+## 3.8.6
+
+Host and script now use WebAssembly SjLj with a shared exception tag. This
+lets a deferred script function recover a panic raised by the host. Rebuild
+both with matching tools. Do not override SUPPORT_LONGJMP in EMCC_CFLAGS.
+The end-to-end test also passes a []byte through an interface and checks
+that the host recognizes its composite descriptor.
+
+A dynamic host runs Binaryen optimizations after Asyncify. The single-worker
+linear collector skips the payload of large allocations that are explicitly
+known to contain no pointers. The optional fiber cache matches stacks by
+size to avoid allocating half-megabyte stacks at each scheduling burst.
+
+Close releases table entries and drops the explicit module root. A retained
+object, an interface type cache or reflect metadata can still keep the
+module's data allocation alive. Do not depend on unloading reclaiming all
+bytes. The compiler still runs on the development machine. No LLVM tools
+or source files are required for browser playback.

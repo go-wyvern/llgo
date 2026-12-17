@@ -41,11 +41,15 @@ type Context struct {
 func (ctx *Context) Init(entry Entry, arg unsafe.Pointer, stackSize uintptr, alloc func(uintptr) unsafe.Pointer, free func(unsafe.Pointer)) bool {
 	var pair stackPair
 	if reuseStacks {
+		if stackSize == 0 {
+			stackSize = defaultStackSize
+		}
+		stackSize = alignStackSize(stackSize)
 		pair = stacks.take(stackSize)
 	}
 	if pair.stack != nil {
-		ctx.stack, ctx.stackSize = pair.stack, stacks.size
-		ctx.asyncifyStack, ctx.asyncifySize = pair.asyncify, stacks.size
+		ctx.stack, ctx.stackSize = pair.stack, stackSize
+		ctx.asyncifyStack, ctx.asyncifySize = pair.asyncify, stackSize
 	} else {
 		var ok bool
 		ctx.stack, ctx.stackSize, ctx.asyncifyStack, ctx.asyncifySize, ok = allocStorage(stackSize, alloc, free)

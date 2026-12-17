@@ -17,8 +17,12 @@ func applyEmscriptenEHFeature(ctx *context, mod llvm.Module) {
 	if profile != crosscompile.WasmProfileJ32 && profile != crosscompile.WasmProfileJ64 {
 		return
 	}
+	setWasmEHFeatures(mod, slices.Contains(ctx.crossCompile.CCFLAGS, "-pthread"))
+}
+
+func setWasmEHFeatures(mod llvm.Module, threads bool) {
 	required := []string{"exception-handling"}
-	if slices.Contains(ctx.crossCompile.CCFLAGS, "-pthread") {
+	if threads {
 		// Function attributes override the backend's command-line features.
 		// Preserve the capabilities selected by emcc -pthread: shared-memory
 		// objects require both, and TLS accesses require atomics lowering.

@@ -143,7 +143,7 @@ func TestStackCacheCustomSize(t *testing.T) {
 	var pool stackCache
 	pair := stackPair{unsafe.Pointer(new(byte)), unsafe.Pointer(new(byte))}
 	const size = 512 << 10
-	if !pool.put(pair, size, size) || pool.take(0) != (stackPair{}) || pool.take(size) != pair || pool.size != size {
+	if !pool.put(pair, size, size) || pool.take(0) != (stackPair{}) || pool.take(size) != pair {
 		t.Fatal("lost custom-sized stack or mixed sizes")
 	}
 	if pool.put(pair, 2*size, 2*size) || pool.put(pair, size, defaultStackSize) {
@@ -151,5 +151,17 @@ func TestStackCacheCustomSize(t *testing.T) {
 	}
 	if !pool.put(pair, defaultStackSize, defaultAsyncifyStackSize) || pool.take(0) != pair {
 		t.Fatal("did not reset the empty pool")
+	}
+}
+
+func TestStackCacheMixedSizes(t *testing.T) {
+	var pool stackCache
+	a := stackPair{unsafe.Pointer(new(byte)), unsafe.Pointer(new(byte))}
+	b := stackPair{unsafe.Pointer(new(byte)), unsafe.Pointer(new(byte))}
+	if !pool.put(a, defaultStackSize, defaultStackSize) || !pool.put(b, 512<<10, 512<<10) {
+		t.Fatal("mixed-size stack cache rejected a pair")
+	}
+	if pool.take(0) != a || pool.take(0) != (stackPair{}) || pool.take(512<<10) != b || pool != (stackCache{}) {
+		t.Fatal("wrong sized stack or retained reference")
 	}
 }

@@ -768,6 +768,7 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 	export.LDFLAGS = append(export.LDFLAGS, wasmFinalLinkFlags(conf, &export)...)
 	export.LDFLAGS = append(export.LDFLAGS, goJSLoaderLinkFlags(conf, &export)...)
 	if jsModuleHost(conf) {
+		export.CCFLAGS = append(slices.Clone(export.CCFLAGS), jsModuleSjLj)
 		export.LDFLAGS = append(export.LDFLAGS, jsModuleHostFlags()...)
 	}
 	if conf.Goarch == "wasm" && conf.PCLNMode == PCLNExternal {

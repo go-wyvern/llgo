@@ -43,7 +43,20 @@ type Local struct {
 	Label string
 }
 
+//go:noinline
+func catchHostPanic() (ok bool) {
+	defer func() { ok = recover() == 42 }()
+	shared.Raise(42)
+	return false
+}
+
 func main() {
+	if !catchHostPanic() {
+		panic("lost host panic")
+	}
+	if !shared.Bytes([]byte{42}) {
+		panic("different []byte descriptor")
+	}
 	x := &Local{Counter: shared.Counter{Value: 40}, Label: "test"}
 	y := shared.Clone(x).(*Local)
 	if y.Label != "test" || y.Value != 42 || x.Value != 40 || !shared.IsCurrent(shared.Get()) {

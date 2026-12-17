@@ -16,6 +16,7 @@ func TestJSModulePackageSymbol(t *testing.T) {
 		"example.org/host.Value.Method", "example.org/host.(*Box).Set",
 		"example.org/host.Pair[int,string]", "_llgo_example.org/host.Value",
 		"*[2][]*_llgo_example.org/host.Value", "map[_llgo_string]*_llgo_example.org/host.Value",
+		"[]_llgo_uint8", "[2]_llgo_int", "chan _llgo_int", "map[_llgo_string]_llgo_int",
 		"chan _llgo_example.org/host.Value", "math.Sqrt", "_llgo_int", "*_llgo_bool", "_llgo_func$abc",
 	} {
 		if !jsModulePackageSymbol(name, pkgs) {
