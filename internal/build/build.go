@@ -4815,11 +4815,21 @@ func registerSSAPkgs(ctx *context, initial []*packages.Package, verbose bool) ([
 		return nil, nil, formatErr
 	}
 	if len(errs) > 0 {
+		// Embedded builds must return the diagnostics to their caller.
+		// Keep command-line diagnostics on stderr.
+		var diagnostics strings.Builder
+		var dst io.Writer = os.Stderr
+		if run := ctx.buildConf.jit; run != nil && run.image != nil {
+			dst = &diagnostics
+		}
 		for _, errPkg := range errs {
 			for _, err := range errPkg.Errors {
-				fmt.Fprintln(os.Stderr, formatPackageError(err, ctx.buildConf.NoErrorColumn))
+				fmt.Fprintln(dst, formatPackageError(err, ctx.buildConf.NoErrorColumn))
 			}
-			fmt.Fprintln(os.Stderr, "cannot build SSA for package", errPkg)
+			fmt.Fprintln(dst, "cannot build SSA for package", errPkg)
+		}
+		if diagnostics.Len() != 0 {
+			return nil, nil, errors.New(strings.TrimSuffix(diagnostics.String(), "\n"))
 		}
 		return nil, nil, fmt.Errorf("cannot build SSA for packages")
 	}

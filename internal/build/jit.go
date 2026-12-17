@@ -18,7 +18,7 @@ import (
 )
 
 type jitRun struct {
-	image          string
+	image          io.Writer
 	kind           jit.ImageKind
 	ctx            stdcontext.Context
 	runner         string
@@ -40,11 +40,17 @@ func RunJIT(ctx stdcontext.Context, runner, dir string, args []string, stdout, s
 	return Build(Invocation{Dir: dir, Args: args, Config: conf})
 }
 
+// JITImageOptions selects the startup contract and optional runtime hooks.
+type JITImageOptions struct {
+	Kind       jit.ImageKind
+	ReportExit bool
+}
+
 // BuildJITImage compiles an in-memory Go main file in its module context.
 // Use a private source file outside the importing module to avoid shadowing it.
-func BuildJITImage(dir, name string, source []byte, output string, kind jit.ImageKind) error {
-	if output == "" || filepath.Base(name) != name || filepath.Ext(name) != ".go" {
-		return errors.New("llgo: expected a Go filename and image path")
+func BuildJITImage(dir, name string, source []byte, output io.Writer, opts JITImageOptions) error {
+	if output == nil || filepath.Base(name) != name || filepath.Ext(name) != ".go" {
+		return errors.New("llgo: expected a Go filename and image writer")
 	}
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -63,7 +69,10 @@ func BuildJITImage(dir, name string, source []byte, output string, kind jit.Imag
 	if err := os.WriteFile(backing, source, 0600); err != nil {
 		return err
 	}
-	conf.jit = &jitRun{image: output, kind: kind}
+	if opts.ReportExit && opts.Kind == jit.Executable {
+		conf.Tags = "llgo.jit"
+	}
+	conf.jit = &jitRun{image: output, kind: opts.Kind}
 	_, err = Build(Invocation{Dir: dir, Args: []string{backing}, Config: conf})
 	return err
 }
@@ -118,8 +127,8 @@ func runJITProgram(ctx *context, pkg *packages.Package, allPkgs []Package) error
 		program.GCInit = llssa.PkgRuntime + ".InitGC"
 	}
 	run := ctx.buildConf.jit
-	if run.image != "" {
-		return program.WriteImage(run.image, run.kind)
+	if run.image != nil {
+		return program.WriteImageTo(run.image, run.kind)
 	}
 	cmd := program.Command(run.ctx, run.runner, pkg.PkgPath)
 	ctx.commands.configure(cmd)

@@ -84,6 +84,7 @@ func syscall_runtimeUnsetenv(key string) {
 //go:linkname os_beforeExit os.runtime_beforeExit
 func os_beforeExit(exitCode int) {
 	runCoverageExitHook(exitCode)
+	reportJITExit(exitCode)
 }
 
 //go:linkname os_sigpipe os.sigpipe
