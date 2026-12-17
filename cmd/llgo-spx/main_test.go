@@ -59,7 +59,7 @@ func TestSPXRelease(t *testing.T) {
 	}
 	dir := t.TempDir()
 	release := filepath.Join(dir, "release")
-	if err := run(spx, engine, release, project); err != nil {
+	if err := run(spx, engine, release, project, webBuild{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(project); err != nil {

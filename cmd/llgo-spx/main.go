@@ -1,5 +1,5 @@
 // Command llgo-spx compiles a trusted SPX v4 project into a native JIT
-// image or a Darwin/arm64 Godot release directory.
+// image, a Darwin/arm64 Godot release or a standalone WebAssembly game.
 package main
 
 import (
@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -19,11 +20,14 @@ import (
 )
 
 func main() {
+	var web webBuild
 	spx := flag.String("spx", "", "SPX v4 module root")
 	engine := flag.String("engine", "", "matching gdspxrt executable (also requires <executable>.pck)")
-	output := flag.String("o", "", "output .llgo file, or new release directory with -engine")
+	flag.StringVar(&web.template, "web", "", "unpacked SPX 4.0.4 spx_web directory")
+	flag.StringVar(&web.llgo, "llgo", "llgo", "LLGo compiler executable for -web")
+	output := flag.String("o", "", "output .llgo file, or new release directory with -engine or -web")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: llgo-spx -spx dir [-engine gdspxrt] -o output project")
+		fmt.Fprintln(os.Stderr, "usage: llgo-spx -spx dir [-engine gdspxrt | -web dir [-llgo path]] -o output project")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -31,13 +35,16 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*spx, *engine, *output, flag.Arg(0)); err != nil {
+	if err := run(*spx, *engine, *output, flag.Arg(0), web); err != nil {
 		fmt.Fprintln(os.Stderr, "llgo-spx:", err)
 		os.Exit(1)
 	}
 }
 
-func run(spx, engine, output, project string) error {
+func run(spx, engine, output, project string, web webBuild) error {
+	if engine != "" && web.template != "" {
+		return errors.New("-engine and -web are mutually exclusive")
+	}
 	root := env.LLGoROOT()
 	if root == "" {
 		return errors.New("set LLGO_ROOT to the LLGo checkout")
@@ -46,7 +53,8 @@ func run(spx, engine, output, project string) error {
 	if err != nil {
 		return err
 	}
-	if engine == "" && filepath.Ext(output) != ".llgo" {
+	image := engine == "" && web.template == ""
+	if image && filepath.Ext(output) != ".llgo" {
 		return errors.New("image output must end in .llgo")
 	}
 	if engine != "" {
@@ -63,7 +71,7 @@ func run(spx, engine, output, project string) error {
 	compile := func(path string) error {
 		return build.BuildJITImage(spx, "main.go", source, path, true)
 	}
-	if engine == "" {
+	if image {
 		return compile(output)
 	}
 	if err := os.Mkdir(output, 0755); err != nil {
@@ -75,6 +83,13 @@ func run(spx, engine, output, project string) error {
 			os.RemoveAll(output)
 		}
 	}()
+	if web.template != "" {
+		if err := web.build(spx, project, output, source); err != nil {
+			return err
+		}
+		complete = true
+		return nil
+	}
 	lib := filepath.Join(output, "lib")
 	if err := os.Mkdir(lib, 0755); err != nil {
 		return err
@@ -140,6 +155,17 @@ func copyProject(spx, project, engine, output string) error {
 	if err := copyFile(filepath.Join(output, "gdspxrt.pck"), engine+".pck", 0644); err != nil {
 		return err
 	}
+	return walkAssets(project, output, func(name string, dir bool) error {
+		dest := filepath.Join(output, name)
+		if dir {
+			return os.Mkdir(dest, 0755)
+		}
+		return copyFile(dest, filepath.Join(project, name), 0644)
+	})
+}
+
+// Use the same project-relative names and source exclusions in native and web releases.
+func walkAssets(project, output string, visit func(name string, dir bool) error) error {
 	release, err := os.Stat(output)
 	if err != nil {
 		return err
@@ -149,7 +175,7 @@ func copyProject(spx, project, engine, output string) error {
 		if err != nil {
 			return err
 		}
-		dest := filepath.Join(output, "assets", name)
+		name = path.Join("assets", name)
 		if entry.IsDir() {
 			info, err := entry.Info()
 			if err != nil {
@@ -158,7 +184,7 @@ func copyProject(spx, project, engine, output string) error {
 			if os.SameFile(info, release) {
 				return errors.New("release directory must be outside assets")
 			}
-			return os.Mkdir(dest, 0755)
+			return visit(name, true)
 		}
 		if !entry.Type().IsRegular() {
 			return fmt.Errorf("unsupported asset %q", name)
@@ -167,7 +193,7 @@ func copyProject(spx, project, engine, output string) error {
 		case ".spx", ".xgo", ".go", ".gox":
 			return nil
 		}
-		return copyFile(dest, filepath.Join(project, "assets", name), 0644)
+		return visit(name, false)
 	})
 }
 

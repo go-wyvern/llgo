@@ -179,7 +179,7 @@ export, initializes LLGo once and forwards the resolver, library and callback
 table to SPX. SPX calls `main.main` at scene initialization. The extension
 keeps code, callback targets and roots alive for the engine process. Restart
 the process to load a different image. This path targets native SPX only.
-Web and the existing ispx interpreter are unchanged.
+See the [Web release path](#build-an-spx-web-release) for browsers.
 
 The [writer](../../internal/jit/image.go) and [reader](../../internal/jit/runner/image.h)
 share a versioned, target-specific format. The checksum detects corruption.
@@ -194,6 +194,64 @@ when the two SPX environment variables are absent.
 ```sh
 go test -count=1 ./jit ./internal/jit ./cmd/llgo-spx
 ```
+
+### Build an SPX Web release
+
+The Web path shares the stage 3.5 XGo frontend. It can ship a game before
+the native single-file and scripting milestones. A trusted build host runs
+the frontend with the SPX checkout's ixgo/xgobuild dependencies. LLGo
+compiles the generated Go, the SPX runtime and the JavaScript bridge together
+for `GOOS=js GOARCH=wasm`. The browser executes WebAssembly. It never loads
+Darwin ORC images or runs the ixgo interpreter.
+
+Use an unpacked SPX 4.0.4 Web template (the directory with `index.html`,
+`runner.html`, `lab/` and `engine.wasm`), its matching SPX source, LLVM 23,
+Emscripten 6.0.8 and [LLGo Binaryen](../../.github/actions/setup-binaryen/action.yml).
+Set `WASMOPT` to the pinned wasm-opt executable and use the same Binaryen
+installation in Emscripten. From the LLGo root run
+
+```sh
+export LLGO_ROOT="$PWD"
+export LLGO_SPX_ROOT=/path/to/spx
+go build -o /tmp/llgo ./cmd/llgo
+go build -o /tmp/llgo-spx ./cmd/llgo-spx
+/tmp/llgo-spx -spx "$LLGO_SPX_ROOT" -llgo /tmp/llgo \
+  -web /path/to/spx_web -o web-release "$LLGO_SPX_ROOT/tutorial/02-Dragon"
+go test -count=1 ./cmd/llgo-spx
+```
+
+Serve the new directory at the origin root with the SPX Web server. Serve
+`.wasm` as `application/wasm` and keep the template's isolation headers.
+Use Start, Stop and Start again to check re-entry. The optional tests above
+exercise the browser import graph and list semantics with real SPX sources.
+
+* [The packer](../../cmd/llgo-spx/web.go) stages an isolated SPX module.
+  It retains the JS bridge, memory filesystem and input session. The
+  [compiled ispx implementation](../../cmd/llgo-spx/_web/ispx.go) mounts
+  the JS resource map on Build, invokes the registered game entry on Run,
+  and requests engine exit on Shutdown. The original checkout is untouched.
+* The loader emitted with `ispx.wasm` is installed as `go.wasm.exec.js`.
+  Deploy both files and the matching `game.zip` together. The ZIP contains
+  assets and optional builder metadata. Rebuild on script changes. Never
+  substitute another project's ZIP to switch scripts.
+* The Web optimizer targets SPX 4.0.4. It recognizes the generated
+  procedure that only stops itself and direct list queries with known
+  receiver types. Ambiguous cases keep their original calls. Unrecognized
+  syntax and compilation errors never fall back to an interpreter.
+* The Web command sets `-O3 -pclntab=none` and opts into
+  `llgo.wasm.fibercache`. With the single-worker linear Wasm GC this keeps
+  up to four cleared, rooted pairs of default Fiber and Asyncify stacks
+  (1 MiB total on wasm32). Larger and custom-size stacks bypass reuse.
+  Normal builds and multi-worker targets keep their existing behavior.
+* Measure application updates separately from engine frames and browser
+  refresh callbacks. Script scheduling and hidden monitor dispatch in SPX
+  can dominate execution even after bytecode interpretation is eliminated.
+
+A subsequent dynamic workflow can compile changed sources on a trusted
+host, cache the Wasm and JS pair by project and toolchain, then stop and
+replace the running instance. Compiling arbitrary source inside the browser
+would also need a browser-hosted frontend and code generator. The native
+command line milestones do not implement that workflow.
 
 ## Execution model
 
