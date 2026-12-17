@@ -37,7 +37,18 @@ func check() {
 	}
 }
 
+type Local struct {
+	shared.Counter
+	Label string
+}
+
 func main() {
+	x := &Local{Counter: shared.Counter{Value: 40}, Label: "test"}
+	y := shared.Clone(x).(*Local)
+	if y.Label != "test" || y.Value != 42 || x.Value != 40 || !shared.IsCurrent(shared.Get()) {
+		panic("type identity or clone")
+	}
+
 	if started {
 		panic("dynamic globals reused")
 	}

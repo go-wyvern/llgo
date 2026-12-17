@@ -44,3 +44,13 @@ trusted applications, not an access control boundary.
 The shared fixture proves pointer identity, mutation of a host variable
 via a pointer method and package initialization exactly once across two
 independent script starts.
+
+## 3.8.3
+
+The side module uses wasm-ld's global offset tables. For a weak type
+descriptor present in both modules, the host address takes precedence.
+Script-local functions and data get their own slots and relocated addresses
+before applying the data relocations. This preserves named types and the
+method-signature identities used for Go interface matching. The test passes
+an embedded Go type to the host, uses reflection to clone it, calls a
+promoted method through a host interface and checks the result in the script.

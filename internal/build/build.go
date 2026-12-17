@@ -2983,7 +2983,13 @@ func planMainLink(ctx *context, pkg *packages.Package, pkgs []*aPackage) (*mainL
 		for name := range pkg.Imports {
 			names = append(names, name)
 		}
-		exports, err := jsModuleExports(archiveInputs, names)
+		var archives []string
+		for _, dep := range linkedOrder {
+			if dep.ArchiveFile != "" && slices.Contains(names, dep.Package.PkgPath) {
+				archives = append(archives, dep.ArchiveFile)
+			}
+		}
+		exports, err := jsModuleExports(archives, names)
 		if err != nil {
 			return nil, err
 		}

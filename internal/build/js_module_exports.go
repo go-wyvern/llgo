@@ -54,6 +54,17 @@ func jsModulePackageSymbol(name string, packages []string) bool {
 		strings.HasPrefix(name, "[") || strings.HasPrefix(name, "map[") ||
 		strings.HasPrefix(name, "chan ") || strings.HasPrefix(name, "chan<- ") ||
 		strings.HasPrefix(name, "<-chan ")
+	if descriptor {
+		// Unnamed method signatures and basic types have no package
+		// prefix, but interface method matching compares their pointers.
+		base := strings.TrimLeft(name, "*")
+		if strings.HasPrefix(base, "_llgo_func$") && !strings.HasSuffix(base, "$params") {
+			return true
+		}
+		if strings.HasPrefix(base, "_llgo_") && !strings.ContainsAny(base, ".$/") {
+			return true
+		}
+	}
 	for _, pkg := range packages {
 		if strings.HasPrefix(name, pkg+".") || (descriptor && strings.Contains(name, "_llgo_"+pkg+".")) {
 			return true

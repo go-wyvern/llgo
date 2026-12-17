@@ -2,11 +2,11 @@
 package main
 
 import (
-	"github.com/xgo-dev/llgo/interp/testdata/dynamic/shared"
 	"runtime"
 	"syscall/js"
 
 	"github.com/xgo-dev/llgo/interp"
+	"github.com/xgo-dev/llgo/interp/testdata/dynamic/shared"
 )
 
 func main() {

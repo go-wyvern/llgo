@@ -16,7 +16,7 @@ func TestJSModulePackageSymbol(t *testing.T) {
 		"example.org/host.Value.Method", "example.org/host.(*Box).Set",
 		"example.org/host.Pair[int,string]", "_llgo_example.org/host.Value",
 		"*[2][]*_llgo_example.org/host.Value", "map[_llgo_string]*_llgo_example.org/host.Value",
-		"chan _llgo_example.org/host.Value", "math.Sqrt",
+		"chan _llgo_example.org/host.Value", "math.Sqrt", "_llgo_int", "*_llgo_bool", "_llgo_func$abc",
 	} {
 		if !jsModulePackageSymbol(name, pkgs) {
 			t.Errorf("missing host symbol %q", name)
@@ -25,7 +25,7 @@ func TestJSModulePackageSymbol(t *testing.T) {
 	for _, name := range []string{
 		"example.org/hostextra.Next", "example.org/host/internal.Child", "math/bits.Add",
 		"other.org/host.Next", "other.Func[example.org/host.Box]", "_llgo_other.Box[example.org/host.Box]",
-		"[]_llgo_example.org/hostextra.Value", "llvm_gc_root_chain", "__llgo_noscan_string$abc",
+		"[]_llgo_example.org/hostextra.Value", "llvm_gc_root_chain", "__llgo_noscan_string$abc", "_llgo_func$abc$params",
 	} {
 		if jsModulePackageSymbol(name, pkgs) {
 			t.Errorf("unexpected host symbol %q", name)

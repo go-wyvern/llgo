@@ -67,7 +67,7 @@ func BuildJSModule(dir, name string, source []byte) ([]byte, error) {
 	for _, cmd := range []*exec.Cmd{
 		exec.Command(clang, "-target", "wasm32-unknown-emscripten", "-O1", "-fPIC", "-c", ir, "-o", obj),
 		exec.Command(ld, "--experimental-pic", "-shared", "--no-entry", "--allow-undefined",
-			"--export=main.main", "--export=main.init", "-Bsymbolic", "--gc-sections", obj, "-o", raw),
+			"--export=main.main", "--export=main.init", "--gc-sections", obj, "-o", raw),
 		// Asyncify must use the same state and stack while unwinding through
 		// a call into the main module, including a yielding runtime.GC.
 		exec.Command(opt, raw, "--enable-mutable-globals", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue", "--asyncify", "--pass-arg=asyncify-import-globals", "-o", out),
