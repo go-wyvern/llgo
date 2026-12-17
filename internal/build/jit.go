@@ -19,10 +19,14 @@ import (
 
 type jitRun struct {
 	image          string
-	spx            bool
+	kind           jit.ImageKind
 	ctx            stdcontext.Context
 	runner         string
 	stdout, stderr io.Writer
+}
+
+func (r *jitRun) isLibrary() bool {
+	return r != nil && r.kind == jit.Library
 }
 
 // RunJIT builds and executes a single trusted main package in a separate
@@ -38,7 +42,7 @@ func RunJIT(ctx stdcontext.Context, runner, dir string, args []string, stdout, s
 
 // BuildJITImage compiles an in-memory Go main file in its module context.
 // Use a private source file outside the importing module to avoid shadowing it.
-func BuildJITImage(dir, name string, source []byte, output string, spx bool) error {
+func BuildJITImage(dir, name string, source []byte, output string, kind jit.ImageKind) error {
 	if output == "" || filepath.Base(name) != name || filepath.Ext(name) != ".go" {
 		return errors.New("llgo: expected a Go filename and image path")
 	}
@@ -59,7 +63,7 @@ func BuildJITImage(dir, name string, source []byte, output string, spx bool) err
 	if err := os.WriteFile(backing, source, 0600); err != nil {
 		return err
 	}
-	conf.jit = &jitRun{image: output, spx: spx}
+	conf.jit = &jitRun{image: output, kind: kind}
 	_, err = Build(Invocation{Dir: dir, Args: []string{backing}, Config: conf})
 	return err
 }
@@ -115,10 +119,7 @@ func runJITProgram(ctx *context, pkg *packages.Package, allPkgs []Package) error
 	}
 	run := ctx.buildConf.jit
 	if run.image != "" {
-		if run.spx && entry.LPkg.Module().NamedFunction("gdspx_init").IsNil() {
-			return errors.New("llgo: SPX program does not export gdspx_init")
-		}
-		return program.WriteImage(run.image, run.spx)
+		return program.WriteImage(run.image, run.kind)
 	}
 	cmd := program.Command(run.ctx, run.runner, pkg.PkgPath)
 	ctx.commands.configure(cmd)

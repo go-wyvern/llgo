@@ -128,137 +128,66 @@ func run(source []byte) (int, error) {
   2 and an exit error.
 - Put typed host functions and callback APIs in an imported Go package
   compiled by LLGo. Objects and closures stay in the guest's LLGo runtime.
-  The outer Go caller manages the process and I/O. A native host such as
-  Godot communicates through a C ABI.
+  The outer Go caller manages the process and I/O.
 
-### Build a native SPX release
+### Native library images
 
-Use Darwin/arm64, LLVM 23 with static libraries, Clang, LLD, pkg-config,
-BDWGC and static zstd. The following example uses an installed SPX v4.0.4
-module and its matching engine and adjacent `.pck`. A checkout also works.
-Use the runtime version in that checkout's `internal/release/runtime.lock.json`.
+Use `jit.Context.BuildLibrary(name string, source []byte, output string) error`
+when a native application owns the process and calls the guest through a
+C ABI. Pass a base filename ending in `.go`, supply the main file as bytes
+and set `Dir` to the module that provides its imports. The compiler writes
+a library image to `output`. The command-line runner rejects library images.
 
-```sh
-export LLGO_ROOT="$PWD"
-export PATH="$(brew --prefix llvm@23)/bin:$(brew --prefix lld@23)/bin:$PATH"
-export LLVM_CONFIG="$(command -v llvm-config)"
-export LLGO_SPX_ROOT="$(go env GOMODCACHE)/github.com/goplus/spx/v4@v4.0.4"
-export LLGO_SPX_ENGINE="$(go env GOPATH)/bin/gdspxrt4.0.4"
-game="$LLGO_SPX_ROOT/tutorial/00-Hello"
-go build -o /tmp/llgo-spx ./cmd/llgo-spx
-/tmp/llgo-spx -spx "$LLGO_SPX_ROOT" -engine "$LLGO_SPX_ENGINE" -o release "$game"
-(cd release && ./gdspxrt --path .)
+```go
+func buildLibrary(dir string, source []byte) error {
+    ctx := jit.NewContext()
+    ctx.Dir = dir
+    return ctx.BuildLibrary("main.go", source, "library.llgo")
+}
 ```
 
-Ship the **whole directory**, including `.godot/extension_list.cfg`.
-The packer requires a new destination and copies the project's `assets/`,
-the engine, its pack, the project template and a native extension with
-LLVM linked in. Keep `libgc.dylib` and `liborc_rt_osx.a` beside the
-extension. The directory can move and run without a Go installation, SPX
-sources, an LLGo cache or a separate LLVM installation. Signing, distribution
-licenses and notarization are left to the application publisher.
+Build [loader.cpp](../../jit/native/loader.cpp) with LLVM 23 and include
+[jit/native/loader.h](../../jit/native/loader.h) in the C++ host. Place
+`liborc_rt_osx.a` and `libgc.dylib` next to the library image on Darwin.
+Call `llgo::loadLibrary(path, argc, argv, validate)` with the original
+process arguments and a `ValidateEntry` callback.
 
-To change only the game script, regenerate the image and relaunch the
-engine. Rebuild the complete directory when assets or the host change.
+The loader passes the entry module to `validate` before running guest
+code. The callback must check that each required export has a definition,
+external linkage, the C calling convention and the signature the host
+expects. Return an LLVM error on a mismatch. After validation the generated
+startup code initializes the LLGo runtime and packages without calling
+`main.main`. Use the returned `LLJIT` instance to look up and call the
+validated exports.
 
-```sh
-/tmp/llgo-spx -spx "$LLGO_SPX_ROOT" -o release/lib/game.llgo "$game"
-(cd release && ./gdspxrt --path .)
-```
+Call `loadLibrary` only once per process. The JIT keeps code, callbacks
+and GC roots alive until process exit. Start a new process to load a
+different image. Use `Context.Build` and `Program.Run` for a standalone
+program that needs a fresh child process on each run.
 
-The [frontend](../../cmd/llgo-spx/_frontend/main.go) runs with the SPX
-module's own dependencies and uses the same XGo translation as `ispx.BuildFS`.
-ixgo is involved only during source translation. Each `game.llgo` contains
-the generated entry and main LLVM bitcode, the ordered native dependency
-archives (including SPX and the standard library), GC metadata and library
-names. ORC still generates machine code and links it on startup. Reusing
-the image skips XGo, type checking, SSA, lowering and dependency builds.
-
-Godot calls the extension's `gdspx_init`. The extension validates the guest
-export, initializes LLGo once and forwards the resolver, library and callback
-table to SPX. SPX calls `main.main` at scene initialization. The extension
-keeps code, callback targets and roots alive for the engine process. Restart
-the process to load a different image. This path targets native SPX only.
-See the [Web release path](#build-an-spx-web-release) for browsers.
+### Image format and replay
 
 The [writer](../../internal/jit/image.go) and [reader](../../internal/jit/runner/image.h)
-share a versioned, target-specific format. The checksum detects corruption.
-Only load trusted native images. They can contain readable strings and source
-paths. Keep the runtime, image and LLGo build compatible.
+share a versioned, target-specific format. Each `.llgo` image contains the
+entry and main LLVM bitcode, ordered native dependency archives, GC metadata
+and shared library names. Replay skips package loading, type checking, SSA,
+lowering and dependency builds. ORC still generates machine code and links
+it on startup.
 
-Run the regression suite with the same environment. The Godot smoke test
-uses a temporary project, deletes its source, moves the release directory,
-then checks a startup callback, a later frame and a clean exit. It skips
-when the two SPX environment variables are absent.
-
-```sh
-go test -count=1 ./jit ./internal/jit ./cmd/llgo-spx
-```
-
-### Build an SPX Web release
-
-The Web path shares the stage 3.5 XGo frontend. It can ship a game before
-the native single-file and scripting milestones. A trusted build host runs
-the frontend with the SPX checkout's ixgo/xgobuild dependencies. LLGo
-compiles the generated Go, the SPX runtime and the JavaScript bridge together
-for `GOOS=js GOARCH=wasm`. The browser executes WebAssembly. It never loads
-Darwin ORC images or runs the ixgo interpreter.
-
-Use an unpacked SPX 4.0.4 Web template (the directory with `index.html`,
-`runner.html`, `lab/` and `engine.wasm`), its matching SPX source, LLVM 23,
-Emscripten 6.0.8 and [LLGo Binaryen](../../.github/actions/setup-binaryen/action.yml).
-Set `WASMOPT` to the pinned wasm-opt executable and use the same Binaryen
-installation in Emscripten. From the LLGo root run
+The checksum detects corruption. Only load trusted images. They can contain
+readable strings and source paths. Keep the runtime, image and LLGo build
+compatible. Run the regression suite on Darwin/arm64 with LLVM 23.
 
 ```sh
-export LLGO_ROOT="$PWD"
-export LLGO_SPX_ROOT=/path/to/spx
-go build -o /tmp/llgo ./cmd/llgo
-go build -o /tmp/llgo-spx ./cmd/llgo-spx
-/tmp/llgo-spx -spx "$LLGO_SPX_ROOT" -llgo /tmp/llgo \
-  -web /path/to/spx_web -o web-release "$LLGO_SPX_ROOT/tutorial/02-Dragon"
-go test -count=1 ./cmd/llgo-spx
+LLGO_ROOT="$PWD" go test -count=1 ./jit ./internal/jit
 ```
-
-Serve the new directory at the origin root with the SPX Web server. Serve
-`.wasm` as `application/wasm` and keep the template's isolation headers.
-Use Start, Stop and Start again to check re-entry. The optional tests above
-exercise the browser import graph and list semantics with real SPX sources.
-
-* [The packer](../../cmd/llgo-spx/web.go) stages an isolated SPX module.
-  It retains the JS bridge, memory filesystem and input session. The
-  [compiled ispx implementation](../../cmd/llgo-spx/_web/ispx.go) mounts
-  the JS resource map on Build, invokes the registered game entry on Run,
-  and requests engine exit on Shutdown. The original checkout is untouched.
-* The loader emitted with `ispx.wasm` is installed as `go.wasm.exec.js`.
-  Deploy both files and the matching `game.zip` together. The ZIP contains
-  assets and optional builder metadata. Rebuild on script changes. Never
-  substitute another project's ZIP to switch scripts.
-* The Web optimizer targets SPX 4.0.4. It recognizes the generated
-  procedure that only stops itself and direct list queries with known
-  receiver types. Ambiguous cases keep their original calls. Unrecognized
-  syntax and compilation errors never fall back to an interpreter.
-* The Web command sets `-O3 -pclntab=none` and opts into
-  `llgo.wasm.fibercache`. With the single-worker linear Wasm GC this keeps
-  up to four cleared, rooted pairs of default Fiber and Asyncify stacks
-  (1 MiB total on wasm32). Larger and custom-size stacks bypass reuse.
-  Normal builds and multi-worker targets keep their existing behavior.
-* Measure application updates separately from engine frames and browser
-  refresh callbacks. Script scheduling and hidden monitor dispatch in SPX
-  can dominate execution even after bytecode interpretation is eliminated.
-
-A subsequent dynamic workflow can compile changed sources on a trusted
-host, cache the Wasm and JS pair by project and toolchain, then stop and
-replace the running instance. Compiling arbitrary source inside the browser
-would also need a browser-hosted frontend and code generator. The native
-command line milestones do not implement that workflow.
 
 ## Execution model
 
 Keep the existing frontend, Go SSA, LLVM lowering and default AOT commands.
-Use LLVM ORC LLJIT in a separate native runner. The runner can exit with the
-program, including on `os.Exit` or an unrecovered panic. It runs trusted code
-with the caller's permissions.
+For standalone programs, use LLVM ORC LLJIT in a separate native runner.
+The runner can exit with the program, including on `os.Exit` or an unrecovered
+panic. It runs trusted code with the caller's permissions.
 
 ```text
 Go source -> package loading -> SSA -> LLGo lowering and target ABI
@@ -311,8 +240,10 @@ Expose the flag only once the runtime checks pass.
    process exit. Test pointers held only in package globals across forced
    collections and allocation churn. Cover TLS, goroutines, channels,
    closures, interfaces, `defer`, `panic/recover`, and uncaught panic exit.
-   - **Stage 3.5** adds the embedding API, native SPX callbacks and reusable
-     IR images. Verify replay in a relocated, source-free game directory.
+   - **Stage 3.5** adds the embedding API and reusable IR images. Verify
+     replay after moving the image and removing the source.
+   - **Stage 3.7.1** lets a native host load a library image. Verify runtime
+     and package initialization, entry validation and the single-load limit.
 4. **Expose single-file execution.** Wire `llgo run -jit file.go [args...]`
    through [run](../../cmd/internal/run/run.go) and the existing
    [process runner](../../internal/build/run.go). Verify `fmt`, `os.Args`,

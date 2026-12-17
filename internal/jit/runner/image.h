@@ -10,6 +10,8 @@
 
 namespace llgo {
 
+enum class ImageKind : uint32_t { Executable = 0, Library = 1 };
+
 struct Image {
   std::unique_ptr<llvm::MemoryBuffer> File;
   llvm::StringRef Entry, Main, GCInit;
@@ -53,7 +55,7 @@ class ImageReader {
   }
 
 public:
-  llvm::Expected<Image> load(llvm::StringRef Path, bool SPX) {
+  llvm::Expected<Image> load(llvm::StringRef Path, ImageKind Kind) {
     using namespace llvm;
     auto File = MemoryBuffer::getFile(Path, false, false);
     if (!File)
@@ -71,15 +73,15 @@ public:
         StringRef(reinterpret_cast<const char *>(Hash.data()), Hash.size()))
       return createStringError("LLGo image checksum mismatch");
     if (!Input.consume_front("LLGOIR01") || bytes() != "darwin/arm64" ||
-        count() != LLVM_VERSION_MAJOR || count() != unsigned(SPX))
+        count() != LLVM_VERSION_MAJOR || count() != uint32_t(Kind))
       return createStringError(
           "incompatible LLGo image version, target or host");
     I.GCInit = bytes();
     I.Entry = bytes();
     I.Main = bytes();
     if (I.Entry.empty() || I.Main.empty() || I.GCInit.contains('\0') ||
-        (SPX && I.GCInit.empty()) || !list(I.Archives) || !list(I.Libraries) ||
-        !Input.empty())
+        (Kind == ImageKind::Library && I.GCInit.empty()) || !list(I.Archives) ||
+        !list(I.Libraries) || !Input.empty())
       return createStringError("invalid LLGo image contents");
     for (auto Lib : I.Libraries)
       if (Lib != "/System/Library/Frameworks/Security.framework/Security" &&

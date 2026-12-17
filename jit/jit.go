@@ -52,11 +52,20 @@ func (c *Context) Build(name string, source []byte) (*Program, error) {
 	path := filepath.Join(dir, "program.llgo")
 	compiler.Lock()
 	defer compiler.Unlock()
-	if err := build.BuildJITImage(c.Dir, name, source, path, false); err != nil {
+	if err := build.BuildJITImage(c.Dir, name, source, path, jit.Executable); err != nil {
 		os.RemoveAll(dir)
 		return nil, err
 	}
 	return &Program{config: *c, path: path, name: name, temp: dir}, nil
+}
+
+// BuildLibrary writes a native image for a host using jit/native/loader.h.
+// Loading initializes the runtime and packages, leaving calls to exported
+// functions to the host. The command-line runner rejects library images.
+func (c *Context) BuildLibrary(name string, source []byte, output string) error {
+	compiler.Lock()
+	defer compiler.Unlock()
+	return build.BuildJITImage(c.Dir, name, source, output, jit.Library)
 }
 
 // Load refers to an existing image. The native runner checks the complete
