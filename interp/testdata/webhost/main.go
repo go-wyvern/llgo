@@ -6,17 +6,45 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"syscall/js"
 
 	"github.com/xgo-dev/llgo/interp"
 )
 
+type actor struct {
+	x, stops int
+	tick     func(*actor) int
+	done     func()
+}
+
+func (a *actor) Move(dx int) int {
+	if dx < 0 {
+		panic("bad move")
+	}
+	a.x += dx
+	return a.x
+}
+
+func (a *actor) On(tick func(*actor) int, done func()) func() {
+	// Simulate an event already queued when the old subscription was removed.
+	if a.tick != nil && (a.stops != 1 || a.tick(a) != 0) {
+		panic("unsubscribe failed")
+	}
+	a.tick, a.done = tick, done
+	return func() { a.stops++ }
+}
+
 func main() {
 	input := js.Global().Get("gameIR")
 	ir := make([]byte, input.Length())
 	js.CopyBytesToGo(ir, input)
-	for _, mode := range []string{"first", "second", "panic", "exit", "missing", "wrong", "cancel", "first"} {
+	for _, mode := range []string{
+		"first", "second", "panic", "exit", "missing", "wrong", "cancel",
+		"events", "eventpanic", "eventlastpanic", "eventexit", "eventhostpanic",
+		"eventcancel", "events", "first",
+	} {
 		run(ir, mode)
 	}
 	js.Global().Set("result", "success")
@@ -34,7 +62,38 @@ func run(ir []byte, mode string) {
 	if mode == "second" {
 		n = 40
 	}
+	a := new(actor)
 	funcs := map[string]any{
+		"Lookup": func(id int) *actor {
+			if id == 1 {
+				return a
+			}
+			return nil
+		},
+		"Choose": func(v *actor, f func(*actor) *actor) *actor { return f(v) },
+		"Start": func() {
+			var timer js.Func
+			timer = js.FuncOf(func(js.Value, []js.Value) any {
+				defer timer.Release()
+				if mode == "eventcancel" {
+					cancel()
+					return nil
+				}
+				x := a.tick(a)
+				if mode != "events" {
+					return nil
+				}
+				if x != 1 || a.tick(a) != 3 {
+					panic("event results")
+				}
+				a.done()
+				if a.tick(a) != 0 {
+					panic("callback ran after guest exit")
+				}
+				return nil
+			})
+			js.Global().Call("setTimeout", timer, 0)
+		},
 		"Mode": func() string {
 			if mode == "cancel" {
 				cancel()
@@ -54,12 +113,39 @@ func run(ir []byte, mode string) {
 		funcs["Mode"] = func() int { return 0 }
 	}
 	if mode != "missing" {
-		if err := c.RegisterPackage(interp.HostPackage{Path: "example.org/engine/v4", Name: "engine", Funcs: funcs}); err != nil {
+		if err := c.RegisterPackage(interp.HostPackage{
+			Path: "example.org/engine/v4", Name: "engine", Funcs: funcs,
+			Objects: map[string]interp.HostObject{
+				"Actor": {
+					Type:    reflect.TypeFor[*actor](),
+					Methods: map[string]any{"Move": (*actor).Move, "On": (*actor).On},
+				},
+			},
+		}); err != nil {
 			panic(err)
 		}
 	}
 	code, err := c.RunIR(ir)
+	if strings.HasPrefix(mode, "event") && (a.stops != 2 || a.tick(a) != 0) {
+		panic(fmt.Sprintf("%s: cleanup count %d, RunIR error %v, output %q", mode, a.stops, err, out.String()))
+	}
 	switch mode {
+	case "events":
+		if code == 0 && err == nil && a.x == 3 {
+			return
+		}
+	case "eventpanic", "eventlastpanic":
+		if err != nil && strings.Contains(err.Error(), "event failure") {
+			return
+		}
+	case "eventexit":
+		if code == 7 && err == nil {
+			return
+		}
+	case "eventhostpanic":
+		if err != nil && strings.Contains(err.Error(), "bad move") {
+			return
+		}
 	case "panic":
 		if code == 2 && err != nil && strings.Contains(out.String(), "guest panic") {
 			return
@@ -68,7 +154,7 @@ func run(ir []byte, mode string) {
 		if code == 2 && err == nil {
 			return
 		}
-	case "cancel":
+	case "cancel", "eventcancel":
 		if code == -1 && errors.Is(err, context.Canceled) {
 			return
 		}

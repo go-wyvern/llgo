@@ -120,9 +120,10 @@ func (m *Message) Get(dst any) {
 // Host calls and callback results travel from guest to host. A nonnegative
 // tag in the opposite direction identifies the callback argument to invoke.
 const (
-	Invoke  int32 = -1
-	Return  int32 = -2
-	Failure int32 = -3
+	Invoke      int32 = -1
+	Return      int32 = -2
+	Failure     int32 = -3
+	Unsubscribe int32 = -4 // js/wasm only
 )
 
 func New(tag int32) *Message {

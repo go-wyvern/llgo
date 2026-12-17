@@ -2,9 +2,19 @@
 // Keep the Emscripten factory, its UMD exports and host bindings local to
 // this invocation. Never replace the outer page's Go or LLGoModule.
 let active = true, failure = "", status, guest, explicitExit;
+// A delayed event can finish main in the middle of a batch of events.
+// Asyncify completes synchronously, before the await below can resume.
+const deliver = callback => (...args) => {
+    const parked = guest.Asyncify?.currData;
+    try {
+        return callback(...args);
+    } finally {
+        if (active && parked && !guest.Asyncify.currData) exited();
+    }
+};
 const host = (request, callback) => {
     if (!active) return "guest stopped";
-    const result = dispatch(request, callback);
+    const result = dispatch(request, callback && deliver(callback));
     if (typeof result === "string") failure = result;
     return result;
 };
@@ -49,17 +59,22 @@ async function run() {
     });
     if (!active) return;
     const code = guest.callMain([]);
-    while (active && status === undefined && guest.Asyncify?.currData) {
-        await new Promise(resolve => setTimeout(resolve, 0));
+    // Park without polling while the script waits for browser events.
+    if (active && status === undefined && guest.Asyncify?.currData) {
+        await guest.Asyncify.whenDone();
     }
     return status ?? code ?? 0;
 }
 
 function stop() {
     active = false;
-    const wait = guest?.llgoWasmHostWait;
-    if (wait?.timer !== undefined) clearTimeout(wait.timer);
-    dispatch = output = finish = null;
+    // A nested host call may cancel the run before the guest re-parks.
+    // Clear the final timer after that JS stack has unwound.
+    queueMicrotask(() => {
+        const wait = guest?.llgoWasmHostWait;
+        if (wait?.timer !== undefined) clearTimeout(wait.timer);
+    });
+    dispatch = output = finish = exited = null;
 }
 function complete(code, error) {
     if (!active) return;
