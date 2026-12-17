@@ -1,4 +1,4 @@
-//go:build nogc || baremetal || wasm
+//go:build nogc || baremetal || (wasm && (!llgo || !llgo.dylink || !js || !llgo.wasm.gc.linear || llgo.wasm.workers))
 
 package runtime
 

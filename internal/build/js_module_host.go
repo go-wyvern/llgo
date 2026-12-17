@@ -18,7 +18,7 @@ func jsModuleHost(c *Config) bool {
 func jsModuleHostFlags() []string {
 	return []string{
 		"-Wl,--export-table,--export=__stack_pointer,--export=llvm_gc_root_chain,--export=llvm_gc_root_sjlj_replaying",
-		"-sBINARYEN_EXTRA_PASSES=--pass-arg=asyncify-export-globals",
+		"-sBINARYEN_EXTRA_PASSES=--pass-arg=asyncify-export-globals,-O2",
 		"-Wno-js-compiler",
 	}
 }

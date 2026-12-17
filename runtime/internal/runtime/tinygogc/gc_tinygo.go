@@ -86,6 +86,7 @@ var (
 	// After it is set, all marked allocations must be re-scanned.
 	markStackOverflow bool
 	markHeads         markHeadCache
+	atomicHeads       atomicHeadCache
 
 	// zeroSizedAlloc is just a sentinel that gets returned when allocating 0 bytes.
 	zeroSizedAlloc uint8
@@ -521,6 +522,9 @@ func Free(ptr unsafe.Pointer) {
 		return
 	}
 	head := gcFindHead(block)
+	if trackAtomicHeads {
+		atomicHeads.forget(head)
+	}
 	end := gcFindNext(head)
 	for block = head; block < end; block++ {
 		gcMarkFree(block)
@@ -576,6 +580,15 @@ func gc() (freeBytes uintptr) {
 
 	// Sweep phase: free all non-marked objects and unmark marked objects for
 	// the next collection cycle.
+	if trackAtomicHeads {
+		// Remove dead entries while the marks still distinguish live heads.
+		// Sweep can then reuse their blocks for ordinary pointerful objects.
+		for i, key := range &atomicHeads {
+			if key != 0 && gcStateOf(^key) != blockStateMark {
+				atomicHeads[i] = 0
+			}
+		}
+	}
 	freeBytes = sweep()
 	gcNumGC++
 	gcResumeWorld()
@@ -614,6 +627,10 @@ func startMark(root uintptr) {
 		segment := segmentForBlock(block)
 		endBlock := gcFindNextIn(segment, block)
 		markHeads.remember(block, endBlock)
+		if trackAtomicHeads && endBlock-block >= AtomicMinSize/bytesPerBlock && atomicHeads.contains(block) {
+			// The object is marked; only its pointer-free payload is skipped.
+			continue
+		}
 		start, end := gcAddressOfIn(segment, block), gcAddressOfIn(segment, endBlock)
 
 		for addr := start; addr != end; addr += gcScanWordSize {
