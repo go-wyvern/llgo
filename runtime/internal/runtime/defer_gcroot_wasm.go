@@ -8,6 +8,17 @@ import (
 	"github.com/xgo-dev/llgo/runtime/internal/gcroot"
 )
 
+// The linear collector scans the rooted runtimeContext containing g, even
+// after longjmp discards the panicking call's stack roots.
+type panicSlot struct {
+	node     panicNode
+	next     unsafe.Pointer
+	owner    *Defer
+	returned *Defer
+}
+
+func (p *panicSlot) first() *panicNode { return &p.node }
+
 // Defer presents defer statements in a function.
 type Defer struct {
 	Addr   unsafe.Pointer // sigjmpbuf

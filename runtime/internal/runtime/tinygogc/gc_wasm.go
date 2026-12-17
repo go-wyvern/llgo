@@ -56,6 +56,7 @@ func gcGrowMemory(oldHeapEnd uintptr) uintptr {
 }
 
 func gcMarkReachable() {
+	clearInterfaceBoxes()
 	gcMarkStackRoots()
 	if globalsStart < globalsEnd {
 		start, end := gcWasmNoScanStart(), gcWasmNoScanEnd()

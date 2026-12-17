@@ -79,3 +79,31 @@ func findLLVMFunction(t *testing.T, ir, name string) string {
 	}
 	return body
 }
+
+func TestBoundedWasmSafepoints(t *testing.T) {
+	const src = `package main
+func number(v int) bool { return v == 1 }
+func wrap(v int) bool { return number(v) }
+func loop(n int) { for n > 0 { n-- } }
+func indirect(f func()) { f() }
+func even(n int) bool { if n == 0 { return true }; return odd(n-1) }
+func odd(n int) bool { if n == 0 { return false }; return even(n-1) }
+func external()
+func callExternal() { external() }
+`
+	ir := cltest.CompileIREx(t, src, "bounded.go", false, func(prog llssa.Program) {
+		prog.Target().GOOS, prog.Target().GOARCH = "js", "wasm"
+		prog.EnableGCRoots(true)
+		prog.EnableLogicalGoroutineLocality(true)
+		prog.EnableCooperativeSafepoints(true)
+	})
+	for name, want := range map[string]int{
+		"number": 0, "wrap": 0, "loop": 2, "indirect": 1,
+		"even": 1, "odd": 1, "callExternal": 1,
+	} {
+		body := findLLVMFunction(t, ir, name)
+		if got := strings.Count(body, "CooperativeSafepoint"); got != want {
+			t.Errorf("%s: got %d polls, want %d:\n%s", name, got, want, body)
+		}
+	}
+}

@@ -117,6 +117,41 @@ For a release host where diagnostics can be traded for throughput, add
 `llgo.wasm.nocallers` to the build tags with `-pclntab=none`. LLGo skips
 logical caller-frame instrumentation in this build. Host calls to
 `runtime.Caller`, `runtime.Callers` and stack traces may be incomplete.
-This does not disable GC roots, safepoints, panic/recover or frame tracking
-in a separately compiled script. Debugger builds keep logical frames. Omit
-this tag when diagnosing an error.
+GC roots, cooperative scheduling and panic recovery remain enabled.
+Debugger builds keep logical frames. Omit this tag when diagnosing an error.
+
+## 3.8.7
+
+A release host exports `__llgo_module_nocallers`. When given that host,
+`CompileIR` uses the same caller policy and the dynamic runtime for the
+script. Without the marker, including when no host is supplied, the script
+keeps its previous instrumentation. Rebuild the host and the saved script
+together to use the new optimizations. For example, from a host package
+with an LLGo runtime matching the compiler, run
+
+```sh
+GOOS=js GOARCH=wasm llgo build -tags=llgo.dylink,llgo.wasm.nocallers -pclntab=none -O2 -o host.wasm .
+```
+
+- The single-worker JS runtime reuses immutable heap boxes for a struct
+  whose sole field is `any`. It compares the two inner interface words and
+  preserves the outer type. The collector drops every cache entry before
+  marking. A larger mark work list reduces rescans of wide object graphs.
+- The JS compiler can omit the entry poll on small, bounded call paths.
+  Recursive calls, indirect calls and loop backedges retain polls. Concrete
+  comma-ok assertions on small values can avoid unnecessary root stores.
+  Speed-optimized builds can inline small scalar conversions in the package
+  defining them.
+- The linear collector keeps the first active panic in the goroutine's
+  scanned storage. Additional simultaneous panics have independent roots.
+  A registered defer surrounding a call to a `func()` parameter can accept a
+  panic through normal returns when all intermediate calls are direct,
+  immediately return without results and have no deferred work. The
+  runtime checks the callee and defer frame at each handoff. The guard
+  branches into its existing defer dispatcher before any subsequent user
+  code. Other panics, including nested unwinds, still use Wasm SjLj.
+
+Run `go test -count=1 -run '^TestDynamicModule$' ./interp` with the LLGo
+WebAssembly toolchain and Node available. Both host profiles exercise a
+saved script compiled with and without host metadata, repeated loading,
+cross-module recovery, GC and suspended callbacks.

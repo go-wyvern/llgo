@@ -770,6 +770,9 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 	if jsModuleHost(conf) {
 		export.CCFLAGS = append(slices.Clone(export.CCFLAGS), jsModuleSjLj)
 		export.LDFLAGS = append(export.LDFLAGS, jsModuleHostFlags()...)
+		if !wasmCallerFrames(conf) {
+			export.LDFLAGS = append(export.LDFLAGS, "-Wl,--export="+jsModuleNoCallers)
+		}
 	}
 	if conf.Goarch == "wasm" && conf.PCLNMode == PCLNExternal {
 		export.LDFLAGS = append(export.LDFLAGS, "-Wl,--export="+pclnIdentitySymbol)

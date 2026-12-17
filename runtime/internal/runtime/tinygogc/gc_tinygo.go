@@ -654,14 +654,20 @@ func markRoots(start, end uintptr) {
 
 // startMark starts the marking process on a root and all of its children.
 func startMark(root uintptr) {
-	var stack [markStackSize]uintptr
-	stack[0] = root
+	var local [markStackSize]uintptr
+	stack := local[:]
+	if trackAtomicHeads {
+		stack = markWork[:]
+	}
+	// Complement block indices so stale work entries do not resemble
+	// pointers during conservative root scanning.
+	stack[0] = ^root
 	gcSetState(root, blockStateMark)
 	stackLen := 1
 	for stackLen > 0 {
 		// Pop a block off of the stack.
 		stackLen--
-		block := stack[stackLen]
+		block := ^stack[stackLen]
 
 		segment := segmentForBlock(block)
 		endBlock := gcFindNextIn(segment, block)
@@ -726,7 +732,7 @@ func startMark(root uintptr) {
 			}
 
 			// Push the pointer onto the stack to be scanned later.
-			stack[stackLen] = referencedBlock
+			stack[stackLen] = ^referencedBlock
 			stackLen++
 		}
 	}

@@ -12,3 +12,15 @@ const trackAtomicHeads = true
 func RecordAtomic(p unsafe.Pointer) {
 	atomicHeads.remember(blockFromAddr(uintptr(p)))
 }
+
+// Only the single-worker dynamic runtime interns immutable interface
+// boxes. Drop the entire cache before scanning globals so it never extends
+// the lifetime of a value, a module or a finalizable object.
+var InterfaceBoxes [64]unsafe.Pointer
+
+func clearInterfaceBoxes() { InterfaceBoxes = [64]unsafe.Pointer{} }
+
+// One worker owns marking. A larger work list avoids repeatedly walking
+// the whole heap when scanning wide collections of boxed values. Store
+// block indices, not addresses, and retain the normal overflow fallback.
+var markWork [4096]uintptr

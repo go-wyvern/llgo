@@ -50,3 +50,14 @@ func Bytes(v any) bool {
 
 //go:noinline
 func Raise(v any) { panic(v) }
+
+// Guard reports whether a callback finished normally. A panic must skip
+// the assignment after call(), even when the callback ends in a tail call.
+//
+//go:noinline
+func Guard(call func()) (value any, returned bool) {
+	defer func() { value = recover() }()
+	call()
+	returned = true
+	return
+}

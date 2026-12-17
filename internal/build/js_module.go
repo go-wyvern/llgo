@@ -47,6 +47,9 @@ func BuildJSModule(dir, name string, source, host []byte) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("llgo: inspect dynamic host: %w", err)
 		}
+		if globals[jsModuleNoCallers] {
+			conf.Tags = "llgo.dylink,llgo.wasm.nocallers"
+		}
 		if !globals["llvm_gc_root_chain"] || !globals["__stack_pointer"] || !globals["__asyncify_state"] {
 			return nil, errors.New("llgo: expected a host built with llgo.dylink")
 		}
@@ -74,9 +77,13 @@ func BuildJSModule(dir, name string, source, host []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	level := "-O1"
+	if globals[jsModuleNoCallers] {
+		level = "-O2"
+	}
 	raw := filepath.Join(temp, "raw.wasm")
 	for _, cmd := range []*exec.Cmd{
-		exec.Command(clang, "-target", "wasm32-unknown-emscripten", "-O1", "-fPIC", "-fwasm-exceptions", "-mllvm", "-wasm-enable-sjlj", "-c", ir, "-o", obj),
+		exec.Command(clang, "-target", "wasm32-unknown-emscripten", level, "-fPIC", "-fwasm-exceptions", "-mllvm", "-wasm-enable-sjlj", "-c", ir, "-o", obj),
 		exec.Command(ld, "--experimental-pic", "-shared", "--no-entry", "--allow-undefined",
 			"--export=main.main", "--export=main.init", "--gc-sections", obj, "-o", raw),
 		// Asyncify must use the same state and stack while unwinding through

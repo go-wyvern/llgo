@@ -2427,14 +2427,14 @@ type explicitDeferStack struct {
 }
 
 func (p *context) call(b llssa.Builder, act llssa.DoAction, call *ssa.CallCommon) (ret llssa.Expr) {
-	return p.callEx(b, act, call, nil)
+	return p.callEx(b, act, call, nil, nil)
 }
 
 func (p *context) callDeferStack(b llssa.Builder, act llssa.DoAction, call *ssa.CallCommon, stack ssa.Value, fn *ssa.Function) (ret llssa.Expr) {
 	return p.callEx(b, act, call, &explicitDeferStack{
 		stack: p.compileValue(b, stack),
 		owner: p.deferStackOwner(fn),
-	})
+	}, nil)
 }
 
 // Range-over-func yield closures defer into their enclosing function frame.
@@ -2713,7 +2713,7 @@ func collectMethodNilDerefChecks(fn *ssa.Function, receiverChecks *ReceiverNilCh
 	return checks, receiverDerefChecks
 }
 
-func (p *context) callEx(b llssa.Builder, act llssa.DoAction, call *ssa.CallCommon, ds *explicitDeferStack) (ret llssa.Expr) {
+func (p *context) callEx(b llssa.Builder, act llssa.DoAction, call *ssa.CallCommon, ds *explicitDeferStack, block *ssa.BasicBlock) (ret llssa.Expr) {
 	if act == llssa.Call && ds == nil && !isRecoverTransparentWrapper(p.goFn) {
 		if builtin, ok := call.Value.(*ssa.Builtin); ok && builtin.Name() == "append" && len(call.Args) == 2 {
 			if _, ok := call.Args[0].Type().Underlying().(*types.Slice); ok {
@@ -2857,6 +2857,9 @@ func (p *context) callEx(b llssa.Builder, act llssa.DoAction, call *ssa.CallComm
 			}
 		case goFunc:
 			args := p.compileValues(b, args, kind)
+			if block != nil && b.HasPanicReturn() && voidTailCall(block, call) {
+				b.ForwardPanicReturn(aFn.Expr)
+			}
 			ret = p.emitDo(b, act, call, ds, mayRecover, aFn.Expr, llssa.Builder.Call, args...)
 		case pyFunc:
 			args := p.compileValues(b, args, kind)
@@ -3063,6 +3066,9 @@ func (p *context) callEx(b llssa.Builder, act llssa.DoAction, call *ssa.CallComm
 		}
 	default:
 		fn := p.compileValue(b, cv)
+		if block != nil && p.guardPanicReturn(block, call) {
+			return b.CallWithPanicReturn(fn)
+		}
 		args := p.compileDynamicCallValues(b, call, kind)
 		ret = p.emitDo(b, act, call, ds, mayRecover, fn, llssa.Builder.Call, args...)
 	}

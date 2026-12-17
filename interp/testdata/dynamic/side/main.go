@@ -50,9 +50,121 @@ func catchHostPanic() (ok bool) {
 	return false
 }
 
+//go:noinline
+func raiseBlock(value byte) {
+	p := new(block)
+	p[0], p[size-1] = value, ^value
+	shared.Raise(p)
+}
+
+//go:noinline
+func catchNested(value byte) (ok bool) {
+	defer func() {
+		// The payload's allocating frame is gone. Preserve the pending
+		// outer panic across both an independent panic and a collection.
+		inner := catchHostPanic()
+		runtime.GC()
+		p, valid := recover().(*block)
+		ok = inner && valid && p[0] == value && p[size-1] == ^value && recover() == nil
+	}()
+	raiseBlock(value)
+	return false
+}
+
+//go:noinline
+func replacePanic() {
+	defer shared.Raise(43)
+	shared.Raise(41)
+}
+
+//go:noinline
+func catchReplacement() (ok bool) {
+	defer func() { ok = recover() == 43 }()
+	replacePanic()
+	return false
+}
+
+//go:noinline
+func beforeDefer(call func()) {
+	call()
+	defer func() { recover() }()
+}
+
+func checkGuards() {
+	// Host guard -> captured side closure -> host panic.
+	n := 42
+	if v, returned := shared.Guard(func() { shared.Raise(n) }); v != n || returned {
+		panic("tail panic resumed the guard")
+	}
+	if v, returned := shared.Guard(func() { runtime.Gosched(); panic(43) }); v != 43 || returned {
+		panic("lost panic after suspension")
+	}
+	if v, returned := shared.Guard(replacePanic); v != 43 || returned {
+		panic("guard skipped a defer")
+	}
+	if v, returned := shared.Guard(func() { beforeDefer(func() { panic(44) }) }); v != 44 || returned {
+		panic("panic reached an inactive defer")
+	}
+
+	// Same code pointer, but the recursive invocation is not in tail position.
+	var recurse func()
+	entered, resumed := false, false
+	recurse = func() {
+		if entered {
+			panic(45)
+		}
+		entered = true
+		recurse()
+		resumed = true
+	}
+	if v, returned := shared.Guard(recurse); v != 45 || returned || resumed {
+		panic("non-tail callback resumed")
+	}
+	if v, returned := shared.Guard(func() { shared.Raise(46); resumed = true }); v != 46 || returned || resumed {
+		panic("non-tail host call resumed")
+	}
+	if v, returned := shared.Guard(func() {
+		defer func() {
+			inner, ok := shared.Guard(func() {})
+			if inner != nil || !ok || recover() != 47 {
+				panic("guard consumed a suspended panic")
+			}
+		}()
+		panic(47)
+	}); v != nil || !returned {
+		panic("panic escaped inner recovery")
+	}
+	if v, returned := shared.Guard(nil); v == nil || returned {
+		panic("lost nil callback panic")
+	}
+	if v, returned := shared.Guard(func() { panic(nil) }); v == nil || returned {
+		panic("lost nil panic")
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shared.Guard(runtime.Goexit)
+		resumed = true
+	}()
+	<-done
+	if resumed {
+		panic("guard resumed after Goexit")
+	}
+	if v, returned := shared.Guard(func() {}); v != nil || !returned {
+		panic("stale panic on normal return")
+	}
+}
+
 func main() {
-	if !catchHostPanic() {
-		panic("lost host panic")
+	checkBoxes()
+	checkGuards()
+	for i := range 2 {
+		if !catchNested(byte(i + 1)) {
+			panic("lost nested panic or its payload")
+		}
+		if !catchReplacement() || !catchHostPanic() {
+			panic("lost replacement or subsequent host panic")
+		}
 	}
 	if !shared.Bytes([]byte{42}) {
 		panic("different []byte descriptor")
@@ -103,5 +215,30 @@ func main() {
 	// fiber stacks, but clearing these roots should free at least half.
 	if heapBytes()+16*size > live {
 		panic("dynamic objects not reclaimed")
+	}
+}
+
+type wrapped struct{ value any }
+type other struct{ value any }
+
+//go:noinline
+func box(value any) any { return wrapped{value} }
+
+func checkBoxes() {
+	data := []byte{41}
+	inner := any(data)
+	a, b := box(inner), box(inner)
+	nilBox := box(nil)
+	var typed *int
+	p := box(typed)
+	q := box((*byte)(nil))
+	runtime.GC()
+	data[0]++
+	if box(inner).(wrapped).value.([]byte)[0] != 42 || a.(wrapped).value.([]byte)[0] != 42 || b.(wrapped).value.([]byte)[0] != 42 ||
+		nilBox.(wrapped).value != nil || p.(wrapped).value != typed || q.(wrapped).value != (*byte)(nil) {
+		panic("lost interface contents")
+	}
+	if _, ok := a.(other); ok {
+		panic("lost wrapper type")
 	}
 }

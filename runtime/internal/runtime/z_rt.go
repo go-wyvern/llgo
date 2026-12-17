@@ -38,6 +38,25 @@ type recoverState struct {
 	panic_ unsafe.Pointer
 }
 
+func (gp *g) allocPanicNode() *panicNode {
+	if gp.panic_ == nil {
+		if node := gp.panicSlot.first(); node != nil {
+			return node
+		}
+	}
+	return (*panicNode)(AllocRoot(unsafe.Sizeof(panicNode{})))
+}
+
+func (gp *g) freePanicNode(node *panicNode) {
+	// A nested panic can supersede the first one and lose its prev link.
+	// Test ownership by address, not by position in the chain.
+	if node == gp.panicSlot.first() {
+		*node = panicNode{}
+		return
+	}
+	FreeRoot(unsafe.Pointer(node))
+}
+
 // movePanicToDefer advances a panic and the goroutine's unwind cursor to the
 // next defer frame. A longjmp can reach a parent's rethrow block before the
 // child's normal defer cleanup restores gp.defer_, so both cursors are updated
@@ -54,7 +73,7 @@ func (gp *g) movePanicToDefer(node *panicNode, link *Defer) {
 		if gp.recoverPanic == unsafe.Pointer(prev) {
 			gp.recoverPanic = nil
 		}
-		FreeRoot(unsafe.Pointer(prev))
+		gp.freePanicNode(prev)
 	}
 	node.defer_ = link
 	gp.defer_ = link
@@ -100,7 +119,7 @@ func recoverActive(gp *g, ptr unsafe.Pointer) (ret any) {
 	// eligible panic still prevents any subsequent recover from succeeding.
 	gp.recoverPanic = nil
 	ret = node.arg
-	FreeRoot(unsafe.Pointer(node))
+	gp.freePanicNode(node)
 	if panicCallerSnapshotAvailable() {
 		gp.panicPCs.recovered = recoveredPanic{value: ret, frame: gp.recoverFrame}
 	}
@@ -187,7 +206,7 @@ func (gp *g) abortPanics() {
 	for gp.panic_ != nil {
 		node := (*panicNode)(gp.panic_)
 		gp.panic_ = node.prev
-		FreeRoot(unsafe.Pointer(node))
+		gp.freePanicNode(node)
 	}
 	gp.recoverFrame = nil
 	gp.recoverPanic = nil
@@ -218,17 +237,21 @@ func Panic(v any) {
 		PanicPCSnapshot(v)
 	}
 	gp := getg()
+	gp.pushPanic(v)
+	Rethrow(gp.defer_)
+}
+
+func (gp *g) pushPanic(v any) {
 	// A longjmp discards the argument's original stack roots. Keep the panic
 	// payload in scanned, explicitly owned storage until recovery or exit.
 	// Plain C malloc is invisible to the collector, even on native targets.
-	ptr := (*panicNode)(AllocRoot(unsafe.Sizeof(panicNode{})))
+	ptr := gp.allocPanicNode()
 	ptr.prev = gp.panic_
 	ptr.arg = v
 	ptr.defer_ = gp.defer_
 	gp.panic_ = unsafe.Pointer(ptr)
-
-	Rethrow(gp.defer_)
 }
+
 func Goexit() {
 	if wasmSchedulerProof {
 		requireWasmScheduler()

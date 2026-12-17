@@ -376,6 +376,7 @@ type aFunction struct {
 	deferInitBlk     BasicBlock
 	deferNoSetjmp    bool
 	recoverToken     Expr
+	panicReturn      Expr
 	pendingLoopCases []loopDeferCase
 	nextDeferID      uintptr
 	recov            BasicBlock

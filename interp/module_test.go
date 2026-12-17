@@ -17,6 +17,11 @@ import (
 )
 
 func TestDynamicModule(t *testing.T) {
+	t.Run("traced", func(t *testing.T) { testDynamicModule(t, false) })
+	t.Run("release", func(t *testing.T) { testDynamicModule(t, true) })
+}
+
+func testDynamicModule(t *testing.T, release bool) {
 	c, root := browserContext(t)
 	c.Dir, c.Target = root, interp.TargetJSModule
 	src, err := os.ReadFile("testdata/dynamic/side/main.go")
@@ -35,6 +40,10 @@ func TestDynamicModule(t *testing.T) {
 	conf.Goos, conf.Goarch, conf.Tags = "js", "wasm", "llgo.dylink"
 	conf.PCLNMode, conf.PCLNModeSet = build.PCLNNone, true
 	conf.OptLevel = optlevel.O1
+	if release {
+		conf.Tags += ",llgo.wasm.nocallers"
+		conf.OptLevel = optlevel.O2
+	}
 	conf.OutFile = filepath.Join(dir, "host.wasm")
 	if _, err = build.Build(build.Invocation{Dir: root, Args: []string{"./interp/testdata/dynamic/host"}, Config: conf}); err != nil {
 		t.Fatal(err)
@@ -47,6 +56,11 @@ func TestDynamicModule(t *testing.T) {
 	image, err = c.CompileIR("main.go", src)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range []string{"runtime.BoxEface", "runtime.TakePanicReturn", "runtime.PanicOrReturn"} {
+		if bytes.Contains(image, []byte(name)) != release {
+			t.Fatalf("unexpected %s import for release=%v", name, release)
+		}
 	}
 	if err = os.WriteFile(filepath.Join(dir, "image.wasm"), image, 0600); err != nil {
 		t.Fatal(err)

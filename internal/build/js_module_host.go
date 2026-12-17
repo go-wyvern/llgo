@@ -22,12 +22,18 @@ const jsModuleSjLj = "-sSUPPORT_LONGJMP=wasm"
 func jsModuleHostFlags() []string {
 	return []string{
 		jsModuleSjLj,
+		// The loader needs stable host names even under emcc -O2/-O3.
+		"-lexports.js",
 		"-Wl,--export=__wasm_setjmp,--export=__wasm_setjmp_test,--export=__wasm_longjmp,--export=__c_longjmp",
 		"-Wl,--export-table,--export=__stack_pointer,--export=llvm_gc_root_chain,--export=llvm_gc_root_sjlj_replaying",
 		"-sBINARYEN_EXTRA_PASSES=--pass-arg=asyncify-export-globals,-O2",
 		"-Wno-js-compiler",
 	}
 }
+
+// A script compiled against this host can omit logical frames as well.
+// Older hosts do not advertise this capability and keep the default.
+const jsModuleNoCallers = "__llgo_module_nocallers"
 
 // Keep logical caller locations separate from GC roots. Only opt out when
 // the caller explicitly selects a build with neither line tables nor stack

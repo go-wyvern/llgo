@@ -494,6 +494,10 @@ func (b Builder) makeInterface(tinter Type, x Expr, observable, heap bool) (ret 
 		if box, ok := b.staticIfaceBox(typ, x); ok {
 			return Expr{b.unsafeInterface(rawIntf, typ.raw.Type, tabi, box), tinter}
 		}
+		if heap && observable && rawIntf.Empty() && b.canShareInterfaceBox(typ) {
+			ptr := b.Call(b.Pkg.rtFunc("BoxEface"), b.getField(x, 0))
+			return Expr{b.unsafeEface(tabi.impl, ptr.impl), tinter}
+		}
 		vptr := b.allocInterfaceBox(typ, heap)
 		b.Store(vptr, x)
 		return Expr{b.unsafeInterface(rawIntf, typ.raw.Type, tabi, vptr.impl), tinter}
@@ -543,6 +547,21 @@ func (b Builder) makeInterface(tinter Type, x Expr, observable, heap bool) (ret 
 	}
 	data := llvm.CreateIntToPtr(b.impl, u, prog.tyVoidPtr())
 	return Expr{b.unsafeInterface(rawIntf, typ.raw.Type, tabi, data), tinter}
+}
+
+// A struct containing just one empty interface has the same storage as
+// its field. The outer dynamic type still belongs to the new interface.
+// Only the single-worker dynamic runtime provides weak interning.
+func (b Builder) canShareInterfaceBox(typ Type) bool {
+	prog := b.Prog
+	if prog.target == nil || prog.target.GOOS != "js" || prog.target.GOARCH != "wasm" {
+		return false
+	}
+	st, ok := typ.RawType().Underlying().(*types.Struct)
+	if !ok || st.NumFields() != 1 || !types.Identical(st.Field(0).Type(), tyAny) {
+		return false
+	}
+	return prog.hasRuntimeHelper("BoxEface")
 }
 
 func (b Builder) allocInterfaceBox(typ Type, heap bool) Expr {

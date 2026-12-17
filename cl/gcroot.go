@@ -217,6 +217,9 @@ func (p *context) functionHasGCSafepoint(fn *ssa.Function) bool {
 }
 
 func (p *context) isGCSafepoint(instr ssa.Instruction) bool {
+	if assertion, ok := instr.(*ssa.TypeAssert); ok && p.simpleInterfaceAssertion(assertion) {
+		return p.isCooperativeSafepoint(instr)
+	}
 	if load, ok := instr.(*ssa.UnOp); ok && load.Op == token.MUL {
 		// ABI lowering may snapshot these loads with AllocU after this root
 		// plan is built. Keep the predicate in sync with abi.ShouldSnapshotAggregateLoad.
@@ -234,6 +237,34 @@ func (p *context) isGCSafepoint(instr ssa.Instruction) bool {
 		}
 	}
 	return gcSafepoint(instr) || p.isCooperativeSafepoint(instr)
+}
+
+// simpleInterfaceAssertion follows Builder.TypeAssert. With no location or
+// link-time visibility calls, an empty interface's type word can be compared
+// directly and a matching concrete value loaded without calling the runtime.
+func (p *context) simpleInterfaceAssertion(v *ssa.TypeAssert) bool {
+	if !v.CommaOk || p.options.ShadowStack || p.prog.DeadcodeDropEnabled() ||
+		p.prog.Target() == nil || p.prog.Target().GOARCH != "wasm" {
+		return false
+	}
+	src, ok := p.patchType(v.X.Type()).Underlying().(*types.Interface)
+	if !ok || !src.Empty() {
+		return false // A nonempty interface goes through IfaceType.
+	}
+	asserted := p.patchType(v.AssertedType).Underlying()
+	switch asserted.(type) {
+	case *types.Basic, *types.Pointer:
+		return true
+	case *types.Struct, *types.Array:
+		if st, ok := asserted.(*types.Struct); ok && llssa.IsClosure(st) {
+			return false
+		}
+		// Stay within the SSA size limit. Larger loads may acquire a heap
+		// snapshot during ABI lowering after the root plan is frozen.
+		size := p.prog.SizeOf(p.type_(v.AssertedType, llssa.GoDecl))
+		return size <= llabi.MaxSSAValueSize(p.prog.PointerSize())
+	}
+	return false // Includes Implements and MatchesClosure calls.
 }
 
 // gcSafepoint mirrors the operations whose LLGo lowering can call the runtime.
@@ -269,6 +300,16 @@ func gcBinOpSafepoint(instr *ssa.BinOp) bool {
 		return true
 	}
 	_, isInterface := types.Unalias(instr.X.Type()).Underlying().(*types.Interface)
+	if isInterface && (instr.Op == token.EQL || instr.Op == token.NEQ) {
+		// Builder.BinOpEx compares the type/itab word directly for a nil
+		// interface. A typed nil boxed in an interface is a MakeInterface,
+		// not a nil constant, and still needs the general equality helper.
+		x, _ := instr.X.(*ssa.Const)
+		y, _ := instr.Y.(*ssa.Const)
+		if x != nil && x.IsNil() || y != nil && y.IsNil() {
+			return false
+		}
+	}
 	return isInterface
 }
 

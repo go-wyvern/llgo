@@ -3,3 +3,7 @@
 package tinygogc
 
 const trackAtomicHeads = false
+
+func clearInterfaceBoxes() {}
+
+var markWork [0]uintptr

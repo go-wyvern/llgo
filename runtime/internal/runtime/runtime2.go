@@ -65,7 +65,8 @@ type g struct {
 
 	context *runtimeContext
 
-	panicPCs panicPCStore
+	panicSlot panicSlot
+	panicPCs  panicPCStore
 }
 
 // m represents the host execution resource running Go code. Platform-specific

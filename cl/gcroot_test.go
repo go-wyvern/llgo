@@ -2,6 +2,7 @@ package cl_test
 
 import (
 	"fmt"
+	"go/importer"
 	"strings"
 	"testing"
 
@@ -209,4 +210,75 @@ func keep() {
 		prog.EnableGCRoots(true)
 		prog.EnableCooperativeSafepoints(true)
 	})
+}
+
+func TestCompileInterfaceGCRoots(t *testing.T) {
+	const src = `package main
+type wrapped struct{ value any }
+type large struct{ data [4096]byte }
+type method interface{ M() }
+
+func numeric(p *int, v any) *int {
+	if _, ok := v.(int); ok { return p }
+	return nil
+}
+func unwrap(p *int, v any) *int {
+	if _, ok := v.(wrapped); ok { return p }
+	return nil
+}
+func nilLast(p *int, v any) *int {
+	if v != nil { return p }
+	return nil
+}
+func nilFirst(p *int, v method) *int {
+	if nil == v { return p }
+	return nil
+}
+func typedNil(p *int, v any) *int {
+	if v == (*int)(nil) { return p }
+	return nil
+}
+func equal(p *int, a, b any) *int {
+	if a == b { return p }
+	return nil
+}
+func must(p *int, v any) *int { _ = v.(int); return p }
+func iface(p *int, v any) *int {
+	if _, ok := v.(method); ok { return p }
+	return nil
+}
+func closure(p *int, v any) *int {
+	if _, ok := v.(func()); ok { return p }
+	return nil
+}
+func aggregate(p *int, v any) *int {
+	if _, ok := v.(large); ok { return p }
+	return nil
+}
+`
+	ir := cltest.CompileIREx(t, src, "gcroot_interfaces.go", false, func(prog llssa.Program) {
+		// Interface assertions need the runtime's private ABI type aliases.
+		rt, err := importer.For("source", nil).Import(llssa.PkgRuntime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prog.SetRuntime(rt)
+		prog.Target().GOARCH = "wasm"
+		prog.EnableGCRoots(true)
+	})
+	for _, name := range []string{"numeric", "unwrap", "nilLast", "nilFirst"} {
+		body := findLLVMFunction(t, ir, name)
+		if strings.Contains(body, "@llvm_gc_root_chain") || strings.Contains(body, " call ") {
+			t.Errorf("%s should only inspect interface words and payloads:\n%s", name, body)
+		}
+	}
+	for _, name := range []string{"equal", "typedNil", "must", "iface", "closure", "aggregate"} {
+		body := findLLVMFunction(t, ir, name)
+		if !strings.Contains(body, "@llvm_gc_root_chain") {
+			t.Errorf("%s lost roots across a possible runtime call:\n%s", name, body)
+		}
+	}
+	if body := findLLVMFunction(t, ir, "typedNil"); !strings.Contains(body, "runtime.EfaceEqual") {
+		t.Errorf("a boxed nil pointer was treated as a nil interface:\n%s", body)
+	}
 }

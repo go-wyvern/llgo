@@ -354,10 +354,10 @@ func copyArray(p *[5]int) [5]int {
 	} {
 		fn := pkg.NewFunc(tc.name, sig, llssa.GoDecl)
 		b := fn.MakeBody(1)
-		ret := ctx.callEx(b, llssa.Call, &ssa.CallCommon{
+		ret := ctx.call(b, llssa.Call, &ssa.CallCommon{
 			Value: builtin,
 			Args:  []ssa.Value{tc.arg},
-		}, nil)
+		})
 		if ret.IsNil() {
 			t.Fatalf("%s did not return a length expression", tc.name)
 		}

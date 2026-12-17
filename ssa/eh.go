@@ -1244,6 +1244,11 @@ func (b Builder) Recover() Expr {
 
 // Panic emits a panic instruction.
 func (b Builder) Panic(v Expr) {
+	if !b.Func.panicReturn.IsNil() {
+		b.Call(b.Pkg.rtFunc("PanicOrReturn"), v, b.Func.panicReturn)
+		b.Return()
+		return
+	}
 	b.Call(b.Pkg.rtFunc("Panic"), v)
 	b.Unreachable() // TODO: func supports noreturn attribute
 }

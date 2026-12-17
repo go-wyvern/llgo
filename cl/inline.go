@@ -580,3 +580,39 @@ func (p *context) importInlineBody(original *ssa.Function) {
 		p.pkg.Module().NamedFunction(entry.Name()).SetLinkage(llvm.AvailableExternallyLinkage)
 	})
 }
+
+// inlineWasmUnboxer exposes concrete type tests and their scalar results
+// to the caller before Wasm lowers multi-value returns to memory. Keep
+// this local to the package. Exported entry points remain available.
+func (p *context) inlineWasmUnboxer(fn *ssa.Function) bool {
+	if p.options.ShadowStack || p.options.DebuggerFrames || p.safepointEntry ||
+		len(p.safepoints) != 0 || p.options.DisableSafepoints || !p.prog.CooperativeSafepointsEnabled() ||
+		!p.prog.DynamicWasmRuntime() || fn.Synthetic != "" || fn.Recover != nil ||
+		excludeSafepointPackage(safepointPackagePath(fn)) {
+		return false
+	}
+	if level := p.prog.Target().OptLevel; level != optlevel.O2 && level != optlevel.O3 {
+		return false
+	}
+	params, results := fn.Signature.Params(), fn.Signature.Results()
+	if fn.Signature.Recv() != nil || params.Len() == 0 || params.Len() > 2 || results.Len() == 0 || results.Len() > 3 {
+		return false
+	}
+	for i := 0; i < params.Len(); i++ {
+		iface, ok := params.At(i).Type().Underlying().(*types.Interface)
+		if !ok || !iface.Empty() {
+			return false
+		}
+	}
+	for i := 0; i < results.Len(); i++ {
+		t, ok := results.At(i).Type().Underlying().(*types.Basic)
+		if !ok || t.Info()&(types.IsBoolean|types.IsInteger|types.IsFloat) == 0 {
+			return false
+		}
+	}
+	n := 0
+	for _, block := range fn.Blocks {
+		n += len(block.Instrs)
+	}
+	return n <= 36
+}

@@ -36,8 +36,69 @@ func (p *context) prepareCooperativeSafepoints(fn *ssa.Function, isCgo bool) {
 	if path := safepointPackagePath(fn); path == "" || excludeSafepointPackage(path) {
 		return
 	}
-	p.safepointEntry = true
 	p.safepoints = safepointplan.Backedges(fn)
+	p.safepointEntry = true
+	// A small, bounded call tree cannot starve the single JS worker. Avoid
+	// turning scalar conversions and type switches into suspendable calls.
+	// Loops, indirect calls and recursion keep their normal polling policy.
+	if len(p.safepoints) == 0 && !p.options.ShadowStack && !p.options.DebuggerFrames &&
+		p.prog.LogicalGoroutineLocalityEnabled() && !p.prog.ThreadLocalGCRootsEnabled() &&
+		p.prog.Target() != nil && p.prog.Target().GOOS == "js" && p.prog.Target().GOARCH == "wasm" {
+		p.safepointEntry = boundedCallCost(fn, 768, 6) < 0
+	}
+}
+
+// boundedCallCost returns the remaining package-local budget or -1 for unbounded
+// work. Count repeated calls separately. Generic instances and synthetic
+// wrappers may call back into this package and must retain a poll.
+// A finite depth bound also rejects mutual recursion without a visited set.
+func boundedCallCost(fn *ssa.Function, budget, depth int) int {
+	if depth == 0 || fn == nil || len(fn.Blocks) == 0 {
+		return -1
+	}
+	if !smallPollRegion(fn) {
+		return -1
+	}
+	for _, block := range fn.Blocks {
+		budget -= len(block.Instrs)
+		if budget < 0 {
+			return -1
+		}
+		for _, instr := range block.Instrs {
+			switch call := instr.(type) {
+			case *ssa.Go, *ssa.Defer:
+				return -1
+			case *ssa.Call:
+				if _, ok := call.Call.Value.(*ssa.Builtin); ok {
+					continue
+				}
+				child := call.Call.StaticCallee()
+				if child == nil || child.Pkg == nil || child.Origin() != nil || child.Synthetic != "" {
+					return -1
+				}
+				// A loop has its own entry and backedge polls. Static Go
+				// imports cannot form a cycle across package boundaries.
+				if child.Pkg != fn.Pkg || !smallPollRegion(child) || len(safepointplan.Backedges(child)) != 0 {
+					continue
+				}
+				budget = boundedCallCost(child, budget, depth-1)
+				if budget < 0 {
+					return -1
+				}
+			}
+		}
+	}
+	return budget
+}
+
+// Larger functions always poll, so callers need not charge their bodies
+// against the budget for an uninterrupted run of small helpers.
+func smallPollRegion(fn *ssa.Function) bool {
+	n := 0
+	for _, block := range fn.Blocks {
+		n += len(block.Instrs)
+	}
+	return n <= 96
 }
 
 func safepointPackagePath(fn *ssa.Function) string {

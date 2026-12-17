@@ -6,7 +6,13 @@ globalThis.Go.prototype._installDynamicModules = function(host) {
     const table = host.__indirect_function_table;
     const free = [];
     const address = n => new WebAssembly.Global({value:"i32", mutable:true}, n);
+    // Keep the host's own function address when a side module takes the
+    // address of an import. Two slots for one function break code tokens.
     const symbols = new Map();
+    for (let i = 1; i < table.length; i++) {
+        const fn = table.get(i);
+        if (fn && !symbols.has(fn)) symbols.set(fn, i);
+    }
     function functionIndex(fn) {
         if (!symbols.has(fn)) {
             const i = table.grow(1);

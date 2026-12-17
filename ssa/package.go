@@ -629,6 +629,14 @@ func (p Program) runtime() *types.Package {
 	return p.rt
 }
 
+func (p Program) hasRuntimeHelper(name string) bool {
+	if p.rt == nil && p.rtget == nil {
+		return false
+	}
+	rt := p.runtime()
+	return rt != nil && rt.Scope().Lookup(name) != nil
+}
+
 func (p Program) rtNamed(name string) *types.Named {
 	if rt := p.runtime(); rt != nil {
 		if rtScope := rt.Scope(); rtScope != nil {

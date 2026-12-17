@@ -3,8 +3,6 @@
 package runtime
 
 import (
-	"unsafe"
-
 	c "github.com/xgo-dev/llgo/runtime/internal/clite"
 	"github.com/xgo-dev/llgo/runtime/internal/clite/debug"
 	"github.com/xgo-dev/llgo/runtime/internal/gcroot"
@@ -13,6 +11,7 @@ import (
 // Rethrow rethrows a panic after discarding roots owned by skipped frames.
 func Rethrow(link *Defer) {
 	gp := getg()
+	gp.panicSlot.next, gp.panicSlot.owner, gp.panicSlot.returned = nil, nil, nil
 	if ptr := gp.panic_; ptr != nil {
 		if gp.panicIsSuspended(ptr) {
 			return
@@ -24,7 +23,7 @@ func Rethrow(link *Defer) {
 			if TracebackEnabled() && (PanicTraceback == nil || !PanicTraceback(2)) {
 				debug.PrintStack(2)
 			}
-			FreeRoot(unsafe.Pointer(node))
+			gp.freePanicNode(node)
 			exitPanic()
 		} else {
 			gcroot.BeginSJLJReplay()

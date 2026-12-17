@@ -1065,7 +1065,7 @@ func (p *context) compileFuncDecl(pkg llssa.Package, f *ssa.Function) (llssa.Fun
 			b.EndBuild()
 			if !disableInline && !noInlineDirective && !runtimeStackNoInline &&
 				!pcLineNoInline && !usesRecover && !p.runtimeCallerFuncs[f] {
-				if p.inlineImports[f] != 0 && p.forceInlineBody(f) {
+				if (p.inlineImports[f] != 0 && p.forceInlineBody(f)) || (!isCgo && p.inlineWasmUnboxer(f)) {
 					fn.Inline(llssa.AlwaysInline)
 				} else if p.inlineImports[f] == 0 && !isCgo && p.options.PGO == nil &&
 					p.prog.Target().OptLevel == optlevel.Os && p.inlineBodyImportsEnabled() && smallCheckedLeaf(f, blkInfos) {
@@ -1405,6 +1405,9 @@ func (p *context) compileBlock(b llssa.Builder, block *ssa.BasicBlock, n int, do
 	var ret = fn.Block(block.Index)
 	b.SetBlock(ret)
 	if block.Index == 0 {
+		if p.canReturnPanic(block.Parent()) {
+			b.TakePanicReturn()
+		}
 		p.prepareImplicitDeferResults(b, block.Parent())
 	}
 	if block.Index == 0 && p.functionUsesRecover(block.Parent()) {
@@ -1975,7 +1978,7 @@ func (p *context) compileInstrOrValue(b llssa.Builder, iv instrOrValue, asValue 
 			break
 		}
 		p.checkMethodCallReceiver(b, &v.Call)
-		ret = p.call(b, llssa.Call, &v.Call)
+		ret = p.callEx(b, llssa.Call, &v.Call, nil, v.Block())
 		if p.rangeFuncCallNeedsDeferDrain(&v.Call) {
 			b.DeferStackDrain()
 		}

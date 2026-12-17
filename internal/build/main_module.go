@@ -85,6 +85,10 @@ func needsWasmRuntimeScheduler(ctx *context) bool {
 func genMainModule(ctx *context, rtPkgPath string, pkg *packages.Package, cfg *genConfig) Package {
 	prog := ctx.prog
 	mainPkg := prog.NewPackage("", pkg.ID+".main")
+	if jsModuleHost(ctx.buildConf) && !wasmCallerFrames(ctx.buildConf) {
+		marker := mainPkg.NewVarEx(jsModuleNoCallers, prog.Pointer(prog.Bool()))
+		marker.Init(prog.BoolVal(true))
+	}
 	argcVar := mainPkg.NewVarEx("__llgo_argc", prog.Pointer(prog.Int32()))
 	argcVar.Init(prog.Zero(prog.Int32()))
 

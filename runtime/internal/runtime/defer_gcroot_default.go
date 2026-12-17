@@ -4,6 +4,10 @@ package runtime
 
 import "unsafe"
 
+type panicSlot struct{}
+
+func (*panicSlot) first() *panicNode { return nil }
+
 // Defer presents defer statements in a function.
 type Defer struct {
 	Addr unsafe.Pointer // sigjmpbuf
