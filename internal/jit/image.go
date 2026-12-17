@@ -1,0 +1,134 @@
+package jit
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+)
+
+// Image format v1. The native reader lives in runner/image.h. All counts and
+// byte lengths are little-endian uint32. The checksum covers the entire payload.
+const magic = "LLGOIR01"
+
+type imageWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (i *imageWriter) count(n int64) {
+	if i.err != nil {
+		return
+	}
+	if n < 0 || n > math.MaxUint32 {
+		i.err = errors.New("llgo: JIT image field too large")
+		return
+	}
+	i.err = binary.Write(i.w, binary.LittleEndian, uint32(n))
+}
+
+func (i *imageWriter) bytes(data []byte) {
+	i.count(int64(len(data)))
+	if i.err == nil {
+		_, i.err = i.w.Write(data)
+	}
+}
+
+func (i *imageWriter) archive(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	i.count(info.Size())
+	if i.err != nil {
+		return i.err
+	}
+	_, err = io.CopyN(i.w, f, info.Size())
+	return err
+}
+
+// WriteImage captures the native inputs before their owning build returns.
+// A failed rebuild must leave an existing release intact.
+func (p Program) WriteImage(path string, spx bool) error {
+	return writeFile(path, func(w io.Writer) error { return p.writeImage(w, spx) })
+}
+
+// CopyImage saves a previously built image without changing a running mapping.
+func CopyImage(dst, src string) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return writeFile(dst, func(w io.Writer) error {
+		_, err := io.Copy(w, f)
+		return err
+	})
+}
+
+func writeFile(path string, write func(io.Writer) error) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".llgo-ir-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	buf := bufio.NewWriter(f)
+	err = write(buf)
+	if err == nil {
+		err = buf.Flush()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func (p Program) writeImage(w io.Writer, spx bool) error {
+	hash := sha256.New()
+	i := imageWriter{w: io.MultiWriter(w, hash)}
+	if _, err := io.WriteString(i.w, magic); err != nil {
+		return err
+	}
+	i.bytes([]byte(runtime.GOOS + "/" + runtime.GOARCH))
+	i.count(23)
+	if spx {
+		i.count(1)
+	} else {
+		i.count(0)
+	}
+	i.bytes([]byte(p.GCInit))
+	i.bytes(p.Entry)
+	i.bytes(p.Main)
+	i.count(int64(len(p.Archives)))
+	for _, path := range p.Archives {
+		if err := i.archive(path); err != nil {
+			return fmt.Errorf("pack %s: %w", path, err)
+		}
+	}
+	i.count(int64(len(p.Libraries)))
+	for _, lib := range p.Libraries {
+		if filepath.Ext(lib) == ".dylib" {
+			lib = filepath.Base(lib)
+		}
+		i.bytes([]byte(lib))
+	}
+	if i.err != nil {
+		return i.err
+	}
+	_, err := w.Write(hash.Sum(nil))
+	return err
+}

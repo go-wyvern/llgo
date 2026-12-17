@@ -201,7 +201,11 @@ func genMainModule(ctx *context, rtPkgPath string, pkg *packages.Package, cfg *g
 	}
 
 	mainInit := declareNoArgFunc(mainPkg, pkgPath+".init")
-	mainMain := declareNoArgFunc(mainPkg, pkgPath+".main")
+	// The SPX extension invokes main.main from Godot's scene initializer.
+	var mainMain llssa.Function
+	if ctx.buildConf.jit == nil || !ctx.buildConf.jit.spx {
+		mainMain = declareNoArgFunc(mainPkg, pkgPath+".main")
+	}
 	packageInits := make([]llssa.Function, len(cfg.packageInits))
 	for i, name := range cfg.packageInits {
 		packageInits[i] = declareNoArgFunc(mainPkg, name)
@@ -637,7 +641,9 @@ func emitRuntimeMainBody(b llssa.Builder, fns entryFunctions) {
 			b.Call(init.Expr)
 		}
 		b.Call(fns.mainInit.Expr)
-		b.Call(fns.mainMain.Expr)
+		if fns.mainMain != nil {
+			b.Call(fns.mainMain.Expr)
+		}
 	}
 	if fns.pyFinalize != nil {
 		b.Call(fns.pyFinalize.Expr)

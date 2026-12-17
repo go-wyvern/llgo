@@ -1,7 +1,7 @@
 # Native JIT execution for LLGo
 
 This proposal starts with one complete Go program per process on Darwin/arm64.
-The first user-facing milestone is an opt-in `llgo run -jit hello.go`. Script
+The planned general-purpose CLI is an opt-in `llgo run -jit hello.go`. Script
 statements come next. A persistent REPL has a different lifetime for code,
 types and globals and will need its own design.
 
@@ -56,8 +56,8 @@ unexpected native links. It also runs a single file importing `fmt` and
 rejects an unresolved import.
 
 This experiment consumes stdin for bitcode. It rejects native objects in
-the main package and linker arguments outside the supported `-Ldir` and
-`-lname` forms. Use only trusted test programs.
+the main package and linker arguments outside the supported `-Ldir`, `-lname`,
+default cgo flags and Darwin CoreFoundation and Security frameworks. Use only trusted test programs.
 
 ## Stage 3 runtime lifetime
 
@@ -93,6 +93,107 @@ handler and pointers held only in main and dependency globals after the
 producer goroutine exits. They also exercise forced collections, allocation
 churn, TLS isolation, closures, channels, interface calls, deferred recovery
 and an unrecovered panic with exit status 2.
+
+## Stage 3.5 embedding and saved IR
+
+The experimental [jit package](../../jit/jit.go) builds one in-memory Go
+main file in a module directory. Build the runner as in stage 1, put it on
+PATH, and set `LLGO_ROOT` to this checkout when embedding the compiler.
+
+```go
+func run(source []byte) (int, error) {
+    ctx := jit.NewContext()
+    p, err := ctx.Build("main.go", source)
+    if err != nil {
+        return -1, err
+    }
+    defer p.Close()
+    if err := p.Save("program.llgo"); err != nil {
+        return -1, err
+    }
+    return p.Run()
+}
+```
+
+- Set `ctx.Dir`, `Runner`, `Stdin`, `Stdout` and `Stderr` before building.
+  The loader stages the source in a private temporary directory. Imported
+  packages use the normal LLGo dependency cache.
+- Use `ctx.Load("program.llgo")` or `llgo-jit --image program.llgo -- demo arg`
+  for replay. The latter requires the runner's LLVM and GC libraries. The
+  guest can read stdin. The runner validates the file on every launch.
+- One program supports sequential calls to `Run` and `RunContext`.
+  `Shutdown` cancels and waits for the current child. A subsequent run gets
+  fresh initializers, GC roots and globals. `Close` also removes temporary
+  images. An uncaught panic writes a diagnostic to stderr and returns status
+  2 and an exit error.
+- Put typed host functions and callback APIs in an imported Go package
+  compiled by LLGo. Objects and closures stay in the guest's LLGo runtime.
+  The outer Go caller manages the process and I/O. A native host such as
+  Godot communicates through a C ABI.
+
+### Build a native SPX release
+
+Use Darwin/arm64, LLVM 23 with static libraries, Clang, LLD, pkg-config,
+BDWGC and static zstd. The following example uses an installed SPX v4.0.4
+module and its matching engine and adjacent `.pck`. A checkout also works.
+Use the runtime version in that checkout's `internal/release/runtime.lock.json`.
+
+```sh
+export LLGO_ROOT="$PWD"
+export PATH="$(brew --prefix llvm@23)/bin:$(brew --prefix lld@23)/bin:$PATH"
+export LLVM_CONFIG="$(command -v llvm-config)"
+export LLGO_SPX_ROOT="$(go env GOMODCACHE)/github.com/goplus/spx/v4@v4.0.4"
+export LLGO_SPX_ENGINE="$(go env GOPATH)/bin/gdspxrt4.0.4"
+game="$LLGO_SPX_ROOT/tutorial/00-Hello"
+go build -o /tmp/llgo-spx ./cmd/llgo-spx
+/tmp/llgo-spx -spx "$LLGO_SPX_ROOT" -engine "$LLGO_SPX_ENGINE" -o release "$game"
+(cd release && ./gdspxrt --path .)
+```
+
+Ship the **whole directory**, including `.godot/extension_list.cfg`.
+The packer requires a new destination and copies the project's `assets/`,
+the engine, its pack, the project template and a native extension with
+LLVM linked in. Keep `libgc.dylib` and `liborc_rt_osx.a` beside the
+extension. The directory can move and run without a Go installation, SPX
+sources, an LLGo cache or a separate LLVM installation. Signing, distribution
+licenses and notarization are left to the application publisher.
+
+To change only the game script, regenerate the image and relaunch the
+engine. Rebuild the complete directory when assets or the host change.
+
+```sh
+/tmp/llgo-spx -spx "$LLGO_SPX_ROOT" -o release/lib/game.llgo "$game"
+(cd release && ./gdspxrt --path .)
+```
+
+The [frontend](../../cmd/llgo-spx/_frontend/main.go) runs with the SPX
+module's own dependencies and uses the same XGo translation as `ispx.BuildFS`.
+ixgo is involved only during source translation. Each `game.llgo` contains
+the generated entry and main LLVM bitcode, the ordered native dependency
+archives (including SPX and the standard library), GC metadata and library
+names. ORC still generates machine code and links it on startup. Reusing
+the image skips XGo, type checking, SSA, lowering and dependency builds.
+
+Godot calls the extension's `gdspx_init`. The extension validates the guest
+export, initializes LLGo once and forwards the resolver, library and callback
+table to SPX. SPX calls `main.main` at scene initialization. The extension
+keeps code, callback targets and roots alive for the engine process. Restart
+the process to load a different image. This path targets native SPX only.
+Web and the existing ispx interpreter are unchanged.
+
+The [writer](../../internal/jit/image.go) and [reader](../../internal/jit/runner/image.h)
+share a versioned, target-specific format. The checksum detects corruption.
+Only load trusted native images. They can contain readable strings and source
+paths. Keep the runtime, image and LLGo build compatible.
+
+Run the regression suite with the same environment. The Godot smoke test
+uses a temporary project, deletes its source, moves the release directory,
+then checks a startup callback, a later frame and a clean exit. It skips
+when the two SPX environment variables are absent.
+
+```sh
+go test -count=1 ./jit ./internal/jit ./cmd/llgo-spx
+```
 
 ## Execution model
 
@@ -152,6 +253,8 @@ Expose the flag only once the runtime checks pass.
    process exit. Test pointers held only in package globals across forced
    collections and allocation churn. Cover TLS, goroutines, channels,
    closures, interfaces, `defer`, `panic/recover`, and uncaught panic exit.
+   - **Stage 3.5** adds the embedding API, native SPX callbacks and reusable
+     IR images. Verify replay in a relocated, source-free game directory.
 4. **Expose single-file execution.** Wire `llgo run -jit file.go [args...]`
    through [run](../../cmd/internal/run/run.go) and the existing
    [process runner](../../internal/build/run.go). Verify `fmt`, `os.Args`,

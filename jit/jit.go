@@ -1,0 +1,152 @@
+// Package jit builds and runs trusted LLGo programs on Darwin/arm64.
+// Each Run owns a fresh native process so LLGo and Go never share a heap,
+// thread-local state, function pointers or garbage collector roots.
+package jit
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+
+	"github.com/xgo-dev/llgo/internal/build"
+	"github.com/xgo-dev/llgo/internal/jit"
+)
+
+// Context configures future programs. Dir is the module and working directory.
+// Runner names the native executable built by internal/jit/runner/build.sh.
+type Context struct {
+	Dir, Runner    string
+	Stdin          *os.File
+	Stdout, Stderr io.Writer
+}
+
+func NewContext() *Context {
+	return &Context{Runner: "llgo-jit", Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
+}
+
+// Program owns one image and at most one running guest. Call Close after use.
+type Program struct {
+	config           Context
+	path, name, temp string
+
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	done   chan struct{}
+	closed bool
+}
+
+// The compiler has process-wide target and cache state.
+var compiler sync.Mutex
+
+// Build compiles a Go main file supplied as bytes. Its imports (including
+// host packages) are built by LLGo and captured with the two IR modules.
+func (c *Context) Build(name string, source []byte) (*Program, error) {
+	dir, err := os.MkdirTemp("", "llgo-program-*")
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "program.llgo")
+	compiler.Lock()
+	defer compiler.Unlock()
+	if err := build.BuildJITImage(c.Dir, name, source, path, false); err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	return &Program{config: *c, path: path, name: name, temp: dir}, nil
+}
+
+// Load refers to an existing image. The native runner checks the complete
+// image, target and checksum on each Run. Close leaves the file in place.
+func (c *Context) Load(path string) (*Program, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("llgo: expected a regular image file")
+	}
+	return &Program{config: *c, path: path, name: filepath.Base(path)}, nil
+}
+
+// Save atomically replaces path with a copy of the program image.
+func (p *Program) Save(path string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return os.ErrClosed
+	}
+	return jit.CopyImage(path, p.path)
+}
+
+// Run returns the program's exit code and the runner error, if any.
+// A guest panic terminates the guest with status 2 and an *exec.ExitError.
+func (p *Program) Run(args ...string) (int, error) {
+	return p.RunContext(context.Background(), args...)
+}
+
+// RunContext runs the program until it exits, ctx expires or Shutdown is called.
+func (p *Program) RunContext(ctx context.Context, args ...string) (int, error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return -1, os.ErrClosed
+	}
+	if p.cancel != nil {
+		p.mu.Unlock()
+		return -1, errors.New("llgo: program already running")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	p.cancel, p.done = cancel, make(chan struct{})
+	p.mu.Unlock()
+	defer func() {
+		cancel()
+		p.mu.Lock()
+		p.cancel = nil
+		close(p.done)
+		p.mu.Unlock()
+	}()
+
+	c := p.config
+	cmd := exec.CommandContext(ctx, c.Runner, append([]string{"--image", p.path, "--", p.name}, args...)...)
+	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Dir, c.Stdin, c.Stdout, c.Stderr
+	err := cmd.Run()
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return cmd.ProcessState.ExitCode(), err
+}
+
+// Shutdown stops and reaps the current guest. The program can be run again.
+func (p *Program) Shutdown() {
+	p.stop(false)
+}
+
+func (p *Program) stop(closing bool) {
+	p.mu.Lock()
+	if closing {
+		p.closed = true
+	}
+	cancel, done := p.cancel, p.done
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+}
+
+// Close stops the guest and releases any temporary image owned by Build.
+func (p *Program) Close() error {
+	p.stop(true)
+	if p.temp != "" {
+		return os.RemoveAll(p.temp)
+	}
+	return nil
+}

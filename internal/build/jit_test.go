@@ -147,7 +147,14 @@ func TestJITLibraries(t *testing.T) {
 	if err != nil || !slices.Equal(libs, []string{path, "libresolv.dylib"}) {
 		t.Fatalf("library resolution = %v, %v", libs, err)
 	}
-	if _, err := jitLibraries(dir, []string{"-framework", "CoreFoundation"}); err == nil {
+	libs, err = jitLibraries(dir, []string{"-O2", "-g", "-framework", "CoreFoundation", "-framework", "Security", "-framework", "Security"})
+	if err != nil || !slices.Equal(libs, []string{
+		"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+		"/System/Library/Frameworks/Security.framework/Security",
+	}) {
+		t.Fatalf("framework resolution = %v, %v", libs, err)
+	}
+	if _, err := jitLibraries(dir, []string{"-framework", "Unknown"}); err == nil {
 		t.Fatal("accepted unsupported linker inputs")
 	}
 }
