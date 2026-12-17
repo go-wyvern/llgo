@@ -18,6 +18,8 @@ import (
 )
 
 type jitRun struct {
+	image          string
+	spx            bool
 	ctx            stdcontext.Context
 	runner         string
 	stdout, stderr io.Writer
@@ -34,16 +36,52 @@ func RunJIT(ctx stdcontext.Context, runner, dir string, args []string, stdout, s
 	return Build(Invocation{Dir: dir, Args: args, Config: conf})
 }
 
+// BuildJITImage compiles an in-memory Go main file in its module context.
+// Use a private source file outside the importing module to avoid shadowing it.
+func BuildJITImage(dir, name string, source []byte, output string, spx bool) error {
+	if output == "" || filepath.Base(name) != name || filepath.Ext(name) != ".go" {
+		return errors.New("llgo: expected a Go filename and image path")
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	conf, err := jitConfig()
+	if err != nil {
+		return err
+	}
+	srcDir, err := os.MkdirTemp("", "llgo-jit-src-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(srcDir)
+	backing := filepath.Join(srcDir, name)
+	if err := os.WriteFile(backing, source, 0600); err != nil {
+		return err
+	}
+	conf.jit = &jitRun{image: output, spx: spx}
+	_, err = Build(Invocation{Dir: dir, Args: []string{backing}, Config: conf})
+	return err
+}
+
 func newJITConfig(ctx stdcontext.Context, runner string, stdout, stderr io.Writer) (*Config, error) {
-	conf := NewDefaultConf(ModeRun)
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || conf.Goos != runtime.GOOS || conf.Goarch != runtime.GOARCH {
-		return nil, errors.New("llgo: JIT requires a native darwin/arm64 build")
+	conf, err := jitConfig()
+	if err != nil {
+		return nil, err
 	}
 	if runner == "" {
 		return nil, errors.New("llgo: missing JIT runner")
 	}
-	conf.PCLNMode, conf.PCLNModeSet = PCLNNone, true
 	conf.jit = &jitRun{ctx: ctx, runner: runner, stdout: stdout, stderr: stderr}
+	return conf, nil
+}
+
+func jitConfig() (*Config, error) {
+	conf := NewDefaultConf(ModeRun)
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || conf.Goos != runtime.GOOS || conf.Goarch != runtime.GOARCH {
+		return nil, errors.New("llgo: JIT requires a native darwin/arm64 build")
+	}
+	conf.PCLNMode, conf.PCLNModeSet = PCLNNone, true
 	return conf, nil
 }
 
@@ -76,6 +114,12 @@ func runJITProgram(ctx *context, pkg *packages.Package, allPkgs []Package) error
 		program.GCInit = llssa.PkgRuntime + ".InitGC"
 	}
 	run := ctx.buildConf.jit
+	if run.image != "" {
+		if run.spx && entry.LPkg.Module().NamedFunction("gdspx_init").IsNil() {
+			return errors.New("llgo: SPX program does not export gdspx_init")
+		}
+		return program.WriteImage(run.image, run.spx)
+	}
 	cmd := program.Command(run.ctx, run.runner, pkg.PkgPath)
 	ctx.commands.configure(cmd)
 	cmd.Stdout, cmd.Stderr = run.stdout, run.stderr
@@ -93,8 +137,18 @@ func jitBitcode(mod gllvm.Module) []byte {
 // system libraries in the shared cache when there is no file on disk.
 func jitLibraries(dir string, args []string) ([]string, error) {
 	var dirs, libs []string
-	for _, arg := range args {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		switch {
+		case arg == "-O2" || arg == "-g":
+			// Default cgo compilation options do not name link inputs.
+			continue
+		case arg == "-framework" && i+1 < len(args) && (args[i+1] == "CoreFoundation" || args[i+1] == "Security"):
+			i++
+			name := "/System/Library/Frameworks/" + args[i] + ".framework/" + args[i]
+			if !slices.Contains(libs, name) {
+				libs = append(libs, name)
+			}
 		case strings.HasPrefix(arg, "-L") && len(arg) > 2:
 			path, err := filepath.Abs(resolvePath(dir, arg[2:]))
 			if err != nil {
@@ -111,6 +165,9 @@ func jitLibraries(dir string, args []string) ([]string, error) {
 		}
 	}
 	for i, name := range libs {
+		if filepath.IsAbs(name) {
+			continue
+		}
 		for _, dir := range dirs {
 			path := filepath.Join(dir, name)
 			info, err := os.Stat(path)

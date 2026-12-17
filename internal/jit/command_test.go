@@ -194,4 +194,8 @@ define i32 @main(i32, ptr) {
 			}
 		})
 	}
+
+	t.Run("image", func(t *testing.T) {
+		testImage(t, runner, Program{Entry: bitcode, Main: []byte("@value = global i32 1"), Archives: []string{archive}})
+	})
 }
