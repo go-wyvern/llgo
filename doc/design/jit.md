@@ -1,0 +1,108 @@
+# Native JIT execution for LLGo
+
+This proposal starts with one complete Go program per process on Darwin/arm64.
+The first user-facing milestone is an opt-in `llgo run -jit hello.go`. Script
+statements come next. A persistent REPL has a different lifetime for code,
+types and globals and will need its own design. All commands below are proposed.
+
+## Execution model
+
+Keep the existing frontend, Go SSA, LLVM lowering and default AOT commands.
+Use LLVM ORC LLJIT in a separate native runner. The runner can exit with the
+program, including on `os.Exit` or an unrecovered panic. It runs trusted code
+with the caller's permissions.
+
+```text
+Go source -> package loading -> SSA -> LLGo lowering and target ABI
+                                          |
+                 +------------------------+------------------------+
+                 |                                                 |
+        main package bitcode                           native dependency archives
+        generated entry bitcode                        runtime and host libraries
+                 |                                                 |
+                 +--------------------- ORC -----------------------+
+                                         |
+                                  main(argc, argv)
+```
+
+- In [the build driver](../../internal/build/build.go), capture the main
+  package after `compilePackageModule` finishes ABI lowering and applies the
+  target baseline, before native object emission. `ModuleHook` runs too early.
+  `ModeGen` skips inputs needed for native linking. Neither provides a complete
+  executable program.
+- Reuse `planMainLink` and [genMainModule](../../internal/build/main_module.go)
+  for dependency order, ABI tables, runtime setup and package initializers.
+  Split entry generation from object emission. Call the generated C entry
+  exactly once. Calling `main.main` directly would bypass initialization.
+- Pass owned bitcode, ordered archive paths and resolved native dependencies
+  to the runner. Keep temporary inputs alive until the runner finishes.
+  A cache hit must supply the main code or trigger regeneration. Reuse
+  dependency archives without also loading a second copy of the main package.
+- Branch before the external executable link and file-based PCLN finalization.
+  Start with PCLN disabled in the experiment. Preserve the existing AOT path,
+  cache keys and flags. Report unsupported inputs without falling back to AOT.
+
+## Implementation milestones
+
+Each step should land with its own checks. Steps 1–3 are internal experiments.
+Expose the flag only once the runtime checks pass.
+
+1. **Prove the runner on LLVM 23.** Match the [checkout toolchain](../../CONTRIBUTING.md#build-dependencies)
+   and check the pinned LLVM bindings. Run an in-memory module that calls
+   a function from a native archive and returns 42. Verify a missing symbol
+   produces a useful diagnostic and a nonzero status. Keep this test
+   independent of the LLGo frontend. Ordinary AOT builds must still work.
+2. **Run one LLGo program.** Feed post-ABI main and entry bitcode plus native
+   dependencies into the runner. Compare a program with `init` and `println`
+   against AOT on cold and warm caches. Check that `init` runs once before
+   `main`, an edited source changes the result, and no final executable is
+   linked. Exercise both valid and unresolved imports.
+3. **Validate runtime lifetimes.** Register GC roots for writable JIT data
+   in the script, dependencies and runtime, including loaded archive members,
+   before their initializers can allocate. Keep code and data live through
+   process exit. Test pointers held only in package globals across forced
+   collections and allocation churn. Cover TLS, goroutines, channels,
+   closures, interfaces, `defer`, `panic/recover`, and uncaught panic exit.
+4. **Expose single-file execution.** Wire `llgo run -jit file.go [args...]`
+   through [run](../../cmd/internal/run/run.go) and the existing
+   [process runner](../../internal/build/run.go). Verify `fmt`, `os.Args`,
+   stdin, separate stdout and stderr, working directory, environment,
+   `os.Exit(7)` and timeout cleanup. Reject unsupported targets, explicit
+   incompatible PCLN modes, LTO, user cgo and execution wrappers with clear
+   diagnostics. Include an opt-in JIT CI test and an unchanged AOT control.
+5. **Add script syntax.** Start with `llgo run -jit -e 'println(6 * 7)'`.
+   Wrap statements in an implicit main package before type checking. Test
+   output 42, source positions on errors and argument forwarding. Keep normal
+   Go files unchanged. Decide file suffix, imports and shebang handling
+   separately before adding script files.
+6. **Measure and expand.** Time loading, SSA, lowering, cache reads, ORC
+   compilation, native linking and time to first output separately. Compare
+   cold and warm runs of `println` and `fmt` against AOT at matching settings.
+   Report medians and toolchain versions. Use those results to prioritize
+   caching. Qualify Linux/amd64 and design JIT address-to-source mapping
+   before claiming portable execution or full stack traces.
+
+## Regressions from the earlier prototype
+
+A local Darwin/arm64 experiment used LLVM 22, `lli`, JITLink and the ORC
+runtime with PCLN disabled. Reproduce these cases on LLVM 23 before relying
+on them. The experiment used temporary IR edits and covered only main-package
+globals.
+
+- The entry's weak `runtime.init` and `syscall.init` stubs collided with
+  definitions pulled from archives. Test programs both with and without
+  the real definitions. Resolve this when generating the entry.
+- [Darwin argument handling](../../runtime/internal/lib/runtime/link_darwin_llgo.go)
+  reads the environment and Apple vectors after `argv`. Give the runner a
+  valid startup layout or an explicit runtime adapter. Test empty and
+  nonempty arguments and `os.Executable`.
+- A goroutine stored a heap object in a global and exited. The object lost
+  its value after forced GC until the global was registered with
+  [BDWGC](../../runtime/internal/clite/bdwgc/bdwgc.go). Repeat this test with
+  a dependency as the sole owner. Do not assume adjacent registered ranges
+  can be removed individually.
+
+A later REPL proposal should specify incremental type checking, declaration
+identity, one-time initialization, variable persistence and what happens to
+old closures and running goroutines after a redefinition. Keep modules loaded
+until their references and GC roots can be retired safely.
