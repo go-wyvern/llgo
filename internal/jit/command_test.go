@@ -1,0 +1,145 @@
+//go:build darwin && arm64
+
+package jit
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func tool(t *testing.T, input, name string, args ...string) []byte {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), name, args...)
+	cmd.Stdin = strings.NewReader(input)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%v: %v\n%s", cmd.Args, err, &stderr)
+	}
+	return out
+}
+
+const callArchive = `
+target triple = "arm64-apple-macosx"
+declare i32 @archive_value(i32)
+define i32 @main(i32 %argc, ptr %argv) {
+  %answer = call i32 @archive_value(i32 7)
+  ret i32 %answer
+}`
+
+func TestRunner(t *testing.T) {
+	dir := t.TempDir()
+	runner := filepath.Join(dir, "llgo-jit")
+	tool(t, "", "sh", "runner/build.sh", runner)
+	config := os.Getenv("LLVM_CONFIG")
+	if config == "" {
+		config = "llvm-config"
+	}
+	bin := strings.TrimSpace(string(tool(t, "", config, "--bindir")))
+	compile := func(name, source string) string {
+		obj := filepath.Join(dir, name+".o")
+		tool(t, source, filepath.Join(bin, "clang"), "-x", "c", "-c", "-", "-o", obj)
+		return obj
+	}
+	// Pulling the unused member into the JIT would introduce a missing symbol.
+	unused := compile("unused", "extern int missing(void); int unused(void) { return missing(); }")
+	value := compile("value", "int archive_value(int x) { return x * 6; }")
+	archive := filepath.Join(dir, "native archive.a")
+	tool(t, "", filepath.Join(bin, "llvm-ar"), "rcs", archive, unused, value)
+	alternate := filepath.Join(dir, "alternate.a")
+	other := compile("other", "int archive_value(int x) { return x; }")
+	tool(t, "", filepath.Join(bin, "llvm-ar"), "rcs", alternate, other)
+	invalid := filepath.Join(dir, "invalid.a")
+	if err := os.WriteFile(invalid, []byte("not an archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bitcode := tool(t, callArchive, filepath.Join(bin, "llvm-as"), "-o", "-", "-")
+
+	for _, tc := range []struct {
+		name     string
+		module   []byte
+		archives []string
+		status   int
+		stdout   string
+		wantErr  string
+	}{
+		{name: "IR", module: []byte(callArchive), archives: []string{archive}, status: 42},
+		{name: "bitcode", module: bitcode, archives: []string{archive}, status: 42},
+		{name: "archive order", module: []byte(callArchive), archives: []string{alternate, archive}, status: 7},
+		{name: "missing symbol", module: []byte(callArchive), status: 1, wantErr: "archive_value"},
+		{name: "missing archive", module: []byte(callArchive), archives: []string{filepath.Join(dir, "missing.a")}, status: 1, wantErr: "missing.a"},
+		{name: "invalid archive", module: []byte(callArchive), archives: []string{invalid}, status: 1, wantErr: "invalid.a"},
+		{name: "zero exit", module: []byte("define i32 @main(i32, ptr) { ret i32 0 }")},
+		{name: "parse error", module: []byte("invalid IR"), status: 1, wantErr: "error:"},
+		{name: "verifier error", module: []byte(`define i32 @main(i32, ptr) {
+  %bad = add i32 %bad, 1
+  ret i32 %bad
+}`), status: 1, wantErr: "invalid LLVM module"},
+		{name: "foreign target", module: []byte(`target triple = "wasm32-unknown-unknown"
+define i32 @main(i32, ptr) { ret i32 0 }`), status: 1, wantErr: "incompatible"},
+		{name: "missing entry", module: []byte("declare i32 @main(i32, ptr)"), status: 1, wantErr: "entry definition"},
+		{name: "wrong ABI", module: []byte("define fastcc i32 @main(i32, ptr) { ret i32 0 }"), status: 1, wantErr: "entry definition"},
+		{name: "wrong type", module: []byte("define void @main() { ret void }"), status: 1, wantErr: "entry definition"},
+		{name: "host symbols and argv", status: 2, stdout: "demo\nhello world\n", module: []byte(`
+declare i32 @puts(ptr)
+define i32 @main(i32 %argc, ptr %argv) {
+  %name = load ptr, ptr %argv
+  call i32 @puts(ptr %name)
+  %second = getelementptr ptr, ptr %argv, i64 1
+  %arg = load ptr, ptr %second
+  call i32 @puts(ptr %arg)
+  ret i32 %argc
+}`)},
+		{name: "module lifetime", status: 42, stdout: "done\n", module: []byte(`
+@code = internal global i32 0
+@message = private constant [5 x i8] c"done\00"
+@llvm.global_ctors = appending global [1 x {i32, ptr, ptr}] [{i32, ptr, ptr} {i32 65535, ptr @init, ptr null}]
+@llvm.global_dtors = appending global [1 x {i32, ptr, ptr}] [{i32, ptr, ptr} {i32 65535, ptr @cleanup, ptr null}]
+declare i32 @puts(ptr)
+define internal void @init() {
+  store i32 42, ptr @code
+  ret void
+}
+define internal void @cleanup() {
+  call i32 @puts(ptr @message)
+  ret void
+}
+define i32 @main(i32, ptr) {
+  %value = load i32, ptr @code
+  ret i32 %value
+}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := Command(ctx, runner, tc.module, tc.archives, "demo", "hello world")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if err := cmd.Run(); err != nil {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || !exit.Exited() {
+					t.Fatalf("runner failed: %v\n%s", err, &stderr)
+				}
+			}
+			if got := cmd.ProcessState.ExitCode(); got != tc.status {
+				t.Errorf("exit status %d, want %d\n%s", got, tc.status, &stderr)
+			}
+			if stdout.String() != tc.stdout {
+				t.Errorf("stdout %q, want %q", &stdout, tc.stdout)
+			}
+			if tc.wantErr == "" && stderr.Len() != 0 {
+				t.Errorf("unexpected stderr: %s", &stderr)
+			} else if !strings.Contains(stderr.String(), tc.wantErr) {
+				t.Errorf("stderr %q, want diagnostic containing %q", stderr.String(), tc.wantErr)
+			}
+		})
+	}
+}

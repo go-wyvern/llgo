@@ -1,0 +1,120 @@
+// A one-shot native executor. Keep the compiler's Go runtime out of the
+// process that will host the LLGo runtime.
+#include "llvm/ExecutionEngine/Orc/ExecutionUtils.h"
+#include "llvm/ExecutionEngine/Orc/LLJIT.h"
+#include "llvm/IR/Module.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/IRReader/IRReader.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/TargetSelect.h"
+
+using namespace llvm;
+using namespace llvm::orc;
+
+static Expected<ThreadSafeModule> readModule(MemoryBufferRef Input,
+                                             const Triple &Host) {
+  auto Context = std::make_unique<LLVMContext>();
+  SMDiagnostic Diagnostic;
+  auto M = parseIR(Input, Diagnostic, *Context);
+  if (!M) {
+    std::string Message;
+    raw_string_ostream OS(Message);
+    Diagnostic.print(nullptr, OS);
+    return createStringError("%s", Message.c_str());
+  }
+
+  // LLGo emits apple-macosx, whereas LLJIT can report apple-darwin.
+  Triple Target = M->getTargetTriple();
+  if (Target.isMacOSX() && Host.isMacOSX())
+    Target.setOSName(Host.getOSName());
+  if (!Target.empty() && !Target.isCompatibleWith(Host))
+    return createStringError("module target %s is incompatible with host %s",
+                             M->getTargetTriple().str().c_str(),
+                             Host.str().c_str());
+
+  if (verifyModule(*M, &errs()))
+    return createStringError("invalid LLVM module");
+
+  // Never fall through to a host-process definition of main. Check the ABI
+  // before casting the lookup result to a function pointer.
+  auto *Main = M->getFunction("main");
+  auto *Int = Type::getInt32Ty(*Context);
+  auto *Ptr = PointerType::getUnqual(*Context);
+  if (!Main || Main->isDeclaration() || !Main->hasExternalLinkage() ||
+      Main->getCallingConv() != CallingConv::C ||
+      Main->getFunctionType() != FunctionType::get(Int, {Int, Ptr}, false))
+    return createStringError(
+        "expected a C entry definition i32 @main(i32, ptr)");
+
+  return ThreadSafeModule(std::move(M), std::move(Context));
+}
+
+static Expected<int> run(MemoryBufferRef Input, ArrayRef<char *> Archives,
+                         int Argc, char **Argv) {
+  auto JIT = LLJITBuilder().create();
+  if (!JIT)
+    return JIT.takeError();
+  auto &J = **JIT;
+  // ORC reports the unresolved symbol here. The lookup failure alone may
+  // only name the function that could not be materialized.
+  J.getExecutionSession().setErrorReporter([](Error Err) {
+    logAllUnhandledErrors(std::move(Err), errs(), "llgo-jit: ");
+  });
+
+  auto Module = readModule(Input, J.getTargetTriple());
+  if (!Module)
+    return Module.takeError();
+
+  auto &JD = J.getMainJITDylib();
+  for (const auto *Path : Archives) {
+    auto Generator =
+        StaticLibraryDefinitionGenerator::Load(J.getObjLinkingLayer(), Path);
+    if (!Generator)
+      return Generator.takeError();
+    JD.addGenerator(std::move(*Generator));
+  }
+
+  if (auto Err = J.addIRModule(std::move(*Module)))
+    return std::move(Err);
+  auto Entry = J.lookup("main");
+  if (!Entry)
+    return Entry.takeError();
+  if (auto Err = J.initialize(JD))
+    return std::move(Err);
+  int Status = Entry->toPtr<int(int, char **)>()(Argc, Argv);
+  if (auto Err = J.deinitialize(JD))
+    return std::move(Err);
+  return Status;
+}
+
+int main(int argc, char **argv) {
+  int Sep = 1;
+  while (Sep < argc && StringRef(argv[Sep]) != "--")
+    ++Sep;
+  if (Sep + 1 >= argc) {
+    errs() << "usage: llgo-jit [archive ...] -- program [args ...]\n";
+    return 1;
+  }
+
+  if (InitializeNativeTarget() || InitializeNativeTargetAsmPrinter() ||
+      InitializeNativeTargetAsmParser()) {
+    errs() << "llgo-jit: cannot initialize native target\n";
+    return 1;
+  }
+  auto Input = MemoryBuffer::getSTDIN();
+  if (!Input) {
+    errs() << "llgo-jit: read module: " << Input.getError().message() << '\n';
+    return 1;
+  }
+
+  // Pass the tail of the actual startup vector so argv[argc] and the Darwin
+  // environment and Apple vectors that follow it stay intact.
+  auto Result = run((*Input)->getMemBufferRef(), ArrayRef(argv + 1, Sep - 1),
+                    argc - Sep - 1, argv + Sep + 1);
+  if (!Result) {
+    logAllUnhandledErrors(Result.takeError(), errs(), "llgo-jit: ");
+    return 1;
+  }
+  return *Result;
+}

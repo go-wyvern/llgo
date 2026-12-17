@@ -3,7 +3,34 @@
 This proposal starts with one complete Go program per process on Darwin/arm64.
 The first user-facing milestone is an opt-in `llgo run -jit hello.go`. Script
 statements come next. A persistent REPL has a different lifetime for code,
-types and globals and will need its own design. All commands below are proposed.
+types and globals and will need its own design.
+
+## Stage 1 runner
+
+The [internal runner](../../internal/jit/runner/main.cpp) works independently
+of the Go frontend. The pinned Go bindings expose MCJIT, so the native helper
+uses the LLVM 23 ORC C++ API directly. This also keeps the compiler's Go
+runtime out of the JIT process. The default `llgo` binary does not build or
+invoke the helper. The `-jit` and `-e` flags remain proposals.
+
+On Darwin/arm64, select LLVM 23 with `LLVM_CONFIG` or put its `llvm-config`
+on PATH. Run these commands from the repository root.
+
+```sh
+go test -count=1 -v ./internal/jit
+work=$(mktemp -d)
+sh internal/jit/runner/build.sh "$work/llgo-jit"
+echo 'define i32 @main(i32, ptr) { ret i32 42 }' | "$work/llgo-jit" -- demo
+echo "$?"  # 42 is the program's return value
+```
+
+[Command](../../internal/jit/command.go) sends one trusted IR or bitcode
+module over stdin. Archive paths precede `--`, followed by the program name
+and its arguments. The runner calls the module's C entry and propagates its
+exit status. Loader failures report a diagnostic on stderr and exit with 1.
+The tests build a native archive and check both successful calls and missing
+symbols. A later step must give module input a separate channel to preserve
+program stdin.
 
 ## Execution model
 
