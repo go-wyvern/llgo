@@ -192,6 +192,8 @@ type Config struct {
 	CheckLinkArgs             bool // check linkargs valid
 	ForceEspClang             bool // force to use esp-clang
 	jit                       *jitRun
+	scriptWorkFile            string
+	captureGoJSFactory        func(string) error
 	frontendSourceOnly        bool
 	disableSizeSpecialization bool
 	ForceRebuild              bool // force rebuilding of packages that are already up-to-date
@@ -639,8 +641,8 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 	if err != nil {
 		return nil, err
 	}
-	if conf.jit != nil && conf.jit.workFile != "" {
-		environ = withEnv(environ, "GOWORK="+conf.jit.workFile, "GO111MODULE=on")
+	if conf.scriptWorkFile != "" {
+		environ = withEnv(environ, "GOWORK="+conf.scriptWorkFile, "GO111MODULE=on")
 	}
 	if err := conf.loadPGOProfile(dir); err != nil {
 		return nil, err
@@ -1074,8 +1076,8 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 	if err := loadSyntaxErr(); err != nil {
 		return nil, err
 	}
-	if conf.jit != nil && (len(initial) != 1 || initial[0].Name != "main") {
-		return nil, errors.New("llgo: JIT requires one main package")
+	if (conf.jit != nil || conf.captureGoJSFactory != nil) && (len(initial) != 1 || initial[0].Name != "main") {
+		return nil, errors.New("llgo: script execution requires one main package")
 	}
 
 	defaultGODEBUG, err := resolveDefaultGODEBUG(cfg, sourcePatchGOROOT, initial, patterns)
@@ -4822,7 +4824,7 @@ func registerSSAPkgs(ctx *context, initial []*packages.Package, verbose bool) ([
 		// Keep command-line diagnostics on stderr.
 		var diagnostics strings.Builder
 		var dst io.Writer = os.Stderr
-		if run := ctx.buildConf.jit; run != nil && run.image != nil {
+		if conf := ctx.buildConf; conf.captureGoJSFactory != nil || (conf.jit != nil && conf.jit.image != nil) {
 			dst = &diagnostics
 		}
 		for _, errPkg := range errs {
