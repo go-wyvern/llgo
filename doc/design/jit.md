@@ -444,12 +444,102 @@ With the toolchain on PATH, run `go test ./interp -run '^TestBrowserIR$' -count=
   A content security policy that blocks either operation prevents replay.
 - Each instance has its own host bindings. Calls and nested callbacks
   exchange copied values through synchronous JavaScript functions and
-  `Uint8Array` buffers. The value and lifetime restrictions from 3.7.3 apply.
-  New contexts can bind different implementations to the same image.
+  `Uint8Array` buffers. New contexts can bind different implementations to
+  the same image. Stage 3.7.5 extends the value and lifetime rules.
 - `RunContext` can cancel startup or a suspended guest. Synchronous CPU-bound
   Wasm can block the event loop until it yields. The host should provide its
   own isolation for long-running code. Browser replay does not implement
-  in-browser source compilation, retained callbacks or shared Go pointers.
+  in-browser source compilation or shared Go pointers.
+
+## Stage 3.7.5 browser objects and events
+
+The image API stays the same. Register a matching `HostPackage` before
+`CompileIR` on the build machine and before `RunIR` in the browser. Use
+`Objects` for opaque host pointers and their permitted methods. A binding
+that accepts callbacks and returns a single `func()` subscribes those
+callbacks for later events. The result lets the script unsubscribe.
+
+### Host
+
+Here is a counter with one listener. The browser's frame handler can call
+`c.tick(c)` whenever `c.tick != nil`. Keep the counter local to the run.
+
+```go
+type counter struct {
+    n    int
+    tick func(*counter)
+}
+
+func (c *counter) Add(n int) int {
+    c.n += n
+    return c.n
+}
+
+func (c *counter) OnTick(f func(*counter)) func() {
+    c.tick = f
+    return func() { c.tick = nil }
+}
+
+func counters(c *counter) interp.HostPackage {
+    return interp.HostPackage{
+        Path: "example.org/counters", Name: "counters",
+        Funcs: map[string]any{
+            "Current": func() *counter { return c },
+        },
+        Objects: map[string]interp.HostObject{
+            "Counter": {
+                Type: reflect.TypeFor[*counter](),
+                Methods: map[string]any{
+                    "Add":    (*counter).Add,
+                    "OnTick": (*counter).OnTick,
+                },
+            },
+        },
+    }
+}
+```
+
+### Script
+
+```go
+package main
+
+import "example.org/counters"
+
+func main() {
+    c := counters.Current()
+    done := make(chan struct{})
+    off := c.OnTick(func(p *counters.Counter) {
+        if p == c && p.Add(1) == 3 {
+            close(done)
+        }
+    })
+    <-done
+    off()
+}
+```
+
+- The build and replay hosts may use different named structs. The public
+  object names, method names and signatures must match. A method binding
+  takes the receiver as its first parameter. A function or callback can
+  take or return pointers to objects registered in the same package.
+- Only numeric handles cross the two Wasm heaps. The host checks the
+  expected pointer type. Within a run, repeated references to the same
+  pointer compare equal in the script and nil stays nil. The proxy exposes
+  no host fields. Obtain objects from bindings or callbacks. The bridge
+  keeps each distinct object alive until the run ends.
+- Keep `main` alive to receive events. The guest can park on a channel
+  while the JS event loop runs. Each callback executes synchronously and
+  can call host methods, return values or unsubscribe itself. Return
+  promptly to let the browser deliver the next event. Other callback
+  parameters retain the call-scoped lifetime described in 3.7.3.
+- Calling `off` repeatedly is safe. On return, panic, explicit exit or
+  `RunContext` cancellation, `RunIR` revokes outstanding subscriptions and
+  invokes each remaining non-nil cleanup function once. A queued call to
+  a revoked handler returns zero values. A failed event callback reports
+  an error through `RunIR`.
+- Native execution still uses the 3.7.3 bindings. This extension requires
+  `TargetJSWasm` at build time and a js/wasm host for replay.
 
 ## Execution model
 

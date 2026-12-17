@@ -51,7 +51,7 @@ func (s *hostSession) dispatch() (*hostwire.Message, error) {
 		case hostwire.Return:
 			return req, nil
 		case hostwire.Invoke:
-			reply, err := s.hosts.invoke(req, s.callback)
+			reply, err := s.hosts.invoke(req, s.callback, nil)
 			if err != nil {
 				return nil, err
 			}

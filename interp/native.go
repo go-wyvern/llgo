@@ -23,21 +23,34 @@ func (c *Context) native() *jit.Context {
 	return compiler
 }
 
-func (c *Context) compiler() *jit.Context {
+func (c *Context) compiler() (*jit.Context, error) {
+	for _, pkg := range c.hosts {
+		if pkg.browserOnly {
+			return nil, fmt.Errorf("%w: host objects and events require js/wasm", ErrUnsupported)
+		}
+	}
 	compiler := c.native()
 	compiler.Packages = c.hosts.sources(map[string][]byte{"message.go": protocol, "client.go": nativeClient})
 	if compiler.Packages[wirePath] != nil {
 		compiler.ServeHost = maps.Clone(c.hosts).serve
 	}
-	return compiler
+	return compiler, nil
 }
 
 func (c *Context) compile(pkg *Package) (program, error) {
-	return c.compiler().Build(filepath.Base(pkg.filename), pkg.source)
+	compiler, err := c.compiler()
+	if err != nil {
+		return nil, err
+	}
+	return compiler.Build(filepath.Base(pkg.filename), pkg.source)
 }
 
 func (c *Context) compileIR(pkg *Package) ([]byte, error) {
-	return c.compiler().CompileIR(filepath.Base(pkg.filename), pkg.source)
+	compiler, err := c.compiler()
+	if err != nil {
+		return nil, err
+	}
+	return compiler.CompileIR(filepath.Base(pkg.filename), pkg.source)
 }
 
 func (c *Context) runIR(ir []byte) (int, error) {

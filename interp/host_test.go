@@ -1,6 +1,9 @@
 package interp
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestRegisterPackage(t *testing.T) {
 	pkg := HostPackage{
@@ -56,5 +59,64 @@ func TestInvalidHostPackage(t *testing.T) {
 	}
 	if len(ctx.hosts) != 0 {
 		t.Fatal("failed registration changed the context")
+	}
+}
+
+type hostActor struct{ n int }
+
+func TestRegisterObjects(t *testing.T) {
+	typ := reflect.TypeFor[*hostActor]()
+	methods := map[string]any{
+		"Watch": func(*hostActor, func(*hostActor) (*hostActor, error)) func() { return nil },
+	}
+	pkg := HostPackage{
+		Path: "example.org/world", Name: "world",
+		Objects: map[string]HostObject{"Actor": {Type: typ, Methods: methods}},
+		Funcs:   map[string]any{"Lookup": func(int) *hostActor { return nil }},
+	}
+	c := NewContext()
+	if err := c.RegisterPackage(pkg); err != nil {
+		t.Fatal(err)
+	}
+	delete(methods, "Watch")
+	delete(pkg.Objects, "Actor")
+	reg := c.hosts[pkg.Path]
+	if reg.Objects["Actor"].Methods["Watch"] == nil {
+		t.Fatal("did not copy object and method maps")
+	}
+	if got := reg.calls["Actor.Watch"]; !got.event || got.signature != "func(*Actor, func(*Actor) (*Actor, error)) func()" {
+		t.Fatalf("event signature = %q, event = %v", got.signature, got.event)
+	}
+}
+
+func TestInvalidHostObjects(t *testing.T) {
+	typ := reflect.TypeFor[*hostActor]()
+	obj := HostObject{Type: typ}
+	for _, objects := range []map[string]HostObject{
+		{"actor": obj},
+		{"Actor": {}},
+		{"Actor": {Type: typ.Elem()}},
+		{"Actor": {Type: reflect.TypeFor[*struct{}]()}},
+		{"Actor": {Type: reflect.TypeFor[*int]()}},
+		{"Actor": obj, "Other": obj},
+		{"Find": obj},
+	} {
+		if err := NewContext().RegisterPackage(HostPackage{Path: "x", Name: "x", Objects: objects, Funcs: map[string]any{"Find": func() {}}}); err == nil {
+			t.Fatalf("accepted invalid objects %v", objects)
+		}
+	}
+	for _, methods := range []map[string]any{
+		{"move": func(*hostActor) {}},
+		{"Move": func() {}},
+		{"Move": func(int, *hostActor) {}},
+		{"Move": func(*hostActor, *int) {}},
+		{"Watch": func(*hostActor) func() { return nil }},
+		{"Watch": func(*hostActor, func()) (func(), error) { return nil, nil }},
+		{"Watch": func(*hostActor, func() func()) func() { return nil }},
+	} {
+		obj.Methods = methods
+		if err := NewContext().RegisterPackage(HostPackage{Path: "x", Name: "x", Objects: map[string]HostObject{"Actor": obj}}); err == nil {
+			t.Fatalf("accepted invalid methods %v", methods)
+		}
 	}
 }

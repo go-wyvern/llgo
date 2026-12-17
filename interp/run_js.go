@@ -35,7 +35,13 @@ func (c *Context) runIR(ir []byte) (code int, err error) {
 	if js.CopyBytesToJS(data, wasm) != len(wasm) {
 		return 2, fmt.Errorf("interp: short Wasm copy")
 	}
-	dispatch := c.hosts.browserHost()
+	run := newBrowserRun()
+	defer func() {
+		if e := run.close(); e != nil && err == nil {
+			code, err = 2, e
+		}
+	}()
+	dispatch := c.hosts.browserHost(run)
 	defer dispatch.Release()
 	var outputErr error
 	output := js.FuncOf(func(_ js.Value, args []js.Value) any {
@@ -66,14 +72,24 @@ func (c *Context) runIR(ir []byte) (code int, err error) {
 		return nil
 	})
 	defer finish.Release()
-	launch := js.Global().Get("Function").New("wasm", "factory", "dispatch", "output", "finish", runJS)
-	cancel := launch.Invoke(data, string(factory), dispatch, output, finish)
+	// An event can wake main and let the guest exit before control returns
+	// to the event source. Ignore further events even in that same JS turn.
+	exited := js.FuncOf(func(js.Value, []js.Value) any {
+		run.closed = true
+		return nil
+	})
+	defer exited.Release()
+	launch := js.Global().Get("Function").New("wasm", "factory", "dispatch", "output", "finish", "exited", runJS)
+	cancel := launch.Invoke(data, string(factory), dispatch, output, finish, exited)
 	select {
 	case r := <-done:
 		if r.diagnostic != "" {
 			return r.code, fmt.Errorf("interp: %s", strings.TrimPrefix(r.diagnostic, "interp: "))
 		}
 		return r.code, outputErr
+	case <-run.failed:
+		cancel.Invoke()
+		return 2, run.err
 	case <-ctx.Done():
 		cancel.Invoke()
 		return -1, ctx.Err()

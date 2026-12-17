@@ -46,8 +46,11 @@ func HandleJS(fn func(int32, *Message, js.Value) (*Message, error)) js.Func {
 		defer func() {
 			if v := recover(); v != nil {
 				result = "interp: panic in JavaScript callback"
-				if reason, ok := v.(string); ok {
+				switch reason := v.(type) {
+				case string:
 					result = "interp: panic in JavaScript callback: " + reason
+				case error:
+					result = "interp: panic in JavaScript callback: " + reason.Error()
 				}
 			}
 		}()
@@ -63,8 +66,8 @@ func HandleJS(fn func(int32, *Message, js.Value) (*Message, error)) js.Func {
 	})
 }
 
-// InvokeJS runs synchronously. The optional callback is valid only until
-// this call returns, including any nested host calls it makes.
+// InvokeJS runs synchronously. The caller owns the optional callback and
+// determines its lifetime.
 func InvokeJS(fn js.Value, req *Message, callback js.Value) (*Message, error) {
 	result := fn.Invoke(req.jsBytes(), callback)
 	if result.Type() == js.TypeString {
