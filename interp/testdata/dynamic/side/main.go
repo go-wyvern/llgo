@@ -1,6 +1,10 @@
 package main
 
-import "runtime"
+import (
+	"runtime"
+
+	"github.com/xgo-dev/llgo/interp/testdata/dynamic/shared"
+)
 
 const size = 64 << 10
 
@@ -38,6 +42,10 @@ func main() {
 		panic("dynamic globals reused")
 	}
 	started = true
+	if shared.Get() != &shared.Current || shared.Initialized != 1 {
+		panic("different host state")
+	}
+	shared.Get().Add(12)
 	runtime.GC()
 	baseline := heapBytes()
 	for i := range saved {

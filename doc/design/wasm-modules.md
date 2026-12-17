@@ -30,3 +30,17 @@ change the existing native JIT or standalone browser image format. Run
 and Node available. The test compiles the script separately, runs it twice,
 checks fresh globals and shared allocation/collection counters, and checks
 object retention and reclamation under repeated GC.
+
+## 3.8.2
+
+Import a package in the Go host's main package to expose it. An ordinary
+blank import works too. The linker scans the actual archives with llvm-nm
+and keeps the selected package symbols, methods, variables and the runtime.
+Scripts import by the usual Go path. The loader resolves function imports
+and the data and function address tables without proxy code. A missing
+package or symbol fails before main. This is a linkage convention for
+trusted applications, not an access control boundary.
+
+The shared fixture proves pointer identity, mutation of a host variable
+via a pointer method and package initialization exactly once across two
+independent script starts.

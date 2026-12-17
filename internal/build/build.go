@@ -2976,6 +2976,19 @@ func planMainLink(ctx *context, pkg *packages.Package, pkgs []*aPackage) (*mainL
 		archiveInputs = append(archiveInputs, rtLinkInputs...)
 	}
 
+	if jsModuleHost(ctx.buildConf) {
+		// A direct import (including a blank import) makes that package part of
+		// the host ABI. A script links against the same packages and runtime.
+		names := []string{llssa.PkgRuntime, "runtime"}
+		for name := range pkg.Imports {
+			names = append(names, name)
+		}
+		exports, err := jsModuleExports(archiveInputs, names)
+		if err != nil {
+			return nil, err
+		}
+		linkArgs = append(linkArgs, exports...)
+	}
 	linkArgs = deduplicateDispatchInlineCost(linkArgs)
 
 	// Generate main module file (needed for global variables even in library modes)

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"github.com/xgo-dev/llgo/interp/testdata/dynamic/shared"
 	"runtime"
 	"syscall/js"
 
@@ -16,7 +17,8 @@ func main() {
 	}
 	ctx := interp.NewContext()
 	ctx.Target = interp.TargetJSModule
-	for range 2 {
+	for round := range 2 {
+		shared.Current.Value = 30 + round
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		code, err := ctx.RunIR(ir)
@@ -25,6 +27,9 @@ func main() {
 		}
 		if code != 0 {
 			panic("side module exited unsuccessfully")
+		}
+		if shared.Current.Value != 42+round || shared.Initialized != 1 {
+			panic("script did not mutate host data")
 		}
 		runtime.ReadMemStats(&after)
 		// The side module explicitly collects five times and allocates
