@@ -25,8 +25,12 @@ var jsValues []byte
 var jsMessage []byte
 
 func (c *Context) compileJSIR(pkg *Package) ([]byte, error) {
+	src, err := c.hosts.linkImports(pkg.source)
+	if err != nil {
+		return nil, err
+	}
 	packages := c.hosts.sources(map[string][]byte{"message.go": protocol, "client_js.go": jsClient, "message_js.go": jsMessage, "value.go": jsValues})
-	wasm, factory, err := build.BuildJSImage(c.Dir, filepath.Base(pkg.filename), pkg.source, packages)
+	wasm, factory, err := build.BuildJSImage(c.Dir, filepath.Base(pkg.filename), src, packages)
 	if err != nil {
 		return nil, err
 	}

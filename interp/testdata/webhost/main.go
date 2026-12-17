@@ -37,6 +37,24 @@ func (a *actor) On(tick func(*actor) int, done func()) func() {
 	return func() { a.stops++ }
 }
 
+type service struct{ item counter }
+
+func (s *service) Lookup() *counter { return &s.item }
+
+type counter struct {
+	position // Move is promoted and reachable only via automatic linking.
+	ticks    []func()
+}
+
+type position struct{ x int }
+
+func (p *position) Move(dx int) int {
+	p.x += dx
+	return p.x
+}
+
+func (c *counter) OnTick(f func()) { c.ticks = append(c.ticks, f) }
+
 func main() {
 	input := js.Global().Get("gameIR")
 	ir := make([]byte, input.Length())
@@ -57,7 +75,7 @@ func main() {
 	for _, mode := range []string{
 		"first", "second", "panic", "exit", "missing", "wrong", "cancel",
 		"events", "eventpanic", "eventlastpanic", "eventexit", "eventhostpanic",
-		"eventcancel", "events", "first",
+		"eventcancel", "events", "linked", "first",
 	} {
 		run(ir, mode)
 	}
@@ -77,6 +95,7 @@ func run(ir []byte, mode string) {
 		n = 40
 	}
 	a := new(actor)
+	s := new(service)
 	funcs := map[string]any{
 		"Lookup": func(id int) *actor {
 			if id == 1 {
@@ -89,6 +108,12 @@ func run(ir []byte, mode string) {
 			var timer js.Func
 			timer = js.FuncOf(func(js.Value, []js.Value) any {
 				defer timer.Release()
+				if mode == "linked" {
+					for _, tick := range s.item.ticks {
+						tick()
+					}
+					return nil
+				}
 				if mode == "eventcancel" {
 					cancel()
 					return nil
@@ -139,11 +164,27 @@ func run(ir []byte, mode string) {
 			panic(err)
 		}
 	}
+	if mode == "linked" {
+		if err := c.LinkPackage(interp.HostPackage{
+			Path: "example.org/auto/v2/link", ImportPath: "example.org/auto/v2", Name: "auto",
+			Objects: map[string]interp.HostObject{"Counter": {Type: reflect.TypeFor[*counter]()}},
+		}, s); err != nil {
+			panic(err)
+		}
+	}
 	code, err := c.RunIR(ir)
 	if strings.HasPrefix(mode, "event") && (a.stops != 2 || a.tick(a) != 0) {
 		panic(fmt.Sprintf("%s: cleanup count %d, RunIR error %v, output %q", mode, a.stops, err, out.String()))
 	}
 	switch mode {
+	case "linked":
+		if code == 0 && err == nil && s.item.x == 3 && len(s.item.ticks) == 3 {
+			// The host retained all callbacks. None may re-enter a stopped guest.
+			for _, tick := range s.item.ticks {
+				tick()
+			}
+			return
+		}
 	case "events":
 		if code == 0 && err == nil && a.x == 3 {
 			return
