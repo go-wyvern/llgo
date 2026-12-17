@@ -17,8 +17,16 @@ import (
 // It can define types, methods and helpers that call the registered functions.
 type HostPackage struct {
 	Path, Name string
+	// ImportPath optionally redirects an exact import in the main file
+	// to Path. This leaves sibling packages in the original module visible.
+	ImportPath string
 	Funcs      map[string]any
 	Objects    map[string]HostObject
+	// Adapt optionally adjusts methods discovered by LinkPackage, after
+	// event detection. It receives a function or Async registration and
+	// its script name ("Move" or "Item.Move"). Return the original value,
+	// an override such as Await(...), or nil to omit the method.
+	Adapt func(name string, method any) any
 	// Types maps public names to named scalar and interface types on js/wasm.
 	Types  map[string]reflect.Type
 	Source []byte
@@ -27,7 +35,8 @@ type HostPackage struct {
 // HostObject exposes an opaque pointer type to a js/wasm script. Type is
 // reflect.TypeFor[*T]() for a named struct T. Methods maps exported names
 // to method expressions such as (*T).Move or functions taking *T first.
-// Only explicitly registered methods are callable.
+// RegisterPackage exposes only Methods. LinkPackage also discovers methods
+// with supported signatures on Type.
 type HostObject struct {
 	Type    reflect.Type
 	Methods map[string]any
@@ -80,6 +89,16 @@ func (c *Context) RegisterPackage(pkg HostPackage) error {
 	}
 	if pkg.Path == wirePath || pkg.Path == "C" || pkg.Path == "unsafe" {
 		return fmt.Errorf("interp: reserved package path %q", pkg.Path)
+	}
+	if pkg.ImportPath != "" {
+		if err := module.CheckImportPath(pkg.ImportPath); err != nil || pkg.ImportPath == "C" || pkg.ImportPath == "unsafe" || pkg.ImportPath == wirePath {
+			return fmt.Errorf("interp: invalid script import %q", pkg.ImportPath)
+		}
+	}
+	for _, other := range c.hosts {
+		if (pkg.ImportPath != "" && (pkg.ImportPath == other.ImportPath || pkg.ImportPath == other.Path)) || other.ImportPath == pkg.Path {
+			return fmt.Errorf("interp: conflicting script imports for %q and %q", pkg.Path, other.Path)
+		}
 	}
 	if !token.IsIdentifier(pkg.Name) || pkg.Name == "_" || pkg.Name == "main" {
 		return fmt.Errorf("interp: invalid host package name %q", pkg.Name)

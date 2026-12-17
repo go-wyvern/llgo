@@ -18,7 +18,7 @@ import (
 )
 
 func TestNativeHostPackage(t *testing.T) {
-	const path = "example.org/engine/v4"
+	const path = "example.org/engine/v4/link"
 	const helper = `package engine
 type Score int
 const Start Score = 6
@@ -54,7 +54,8 @@ func main() {
 			return []byte(prefix + id), int(float64(n) * factor), nil
 		}
 		if err := ctx.RegisterPackage(interp.HostPackage{
-			Path: path, Name: "engine", Source: source, Funcs: map[string]any{"Scale": scale},
+			Path: path, ImportPath: "example.org/engine/v4", Name: "engine",
+			Source: source, Funcs: map[string]any{"Scale": scale},
 		}); err != nil {
 			t.Fatal(err)
 		}

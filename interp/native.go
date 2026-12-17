@@ -42,7 +42,11 @@ func (c *Context) compile(pkg *Package) (program, error) {
 	if err != nil {
 		return nil, err
 	}
-	return compiler.Build(filepath.Base(pkg.filename), pkg.source)
+	src, err := c.hosts.linkImports(pkg.source)
+	if err != nil {
+		return nil, err
+	}
+	return compiler.Build(filepath.Base(pkg.filename), src)
 }
 
 func (c *Context) compileIR(pkg *Package) ([]byte, error) {
@@ -50,7 +54,11 @@ func (c *Context) compileIR(pkg *Package) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return compiler.CompileIR(filepath.Base(pkg.filename), pkg.source)
+	src, err := c.hosts.linkImports(pkg.source)
+	if err != nil {
+		return nil, err
+	}
+	return compiler.CompileIR(filepath.Base(pkg.filename), src)
 }
 
 func (c *Context) runIR(ir []byte) (int, error) {

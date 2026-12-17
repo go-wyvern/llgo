@@ -43,19 +43,25 @@ async function run() {
     const load = new Function("globalThis", "module", "exports", "define",
         factory + "\nreturn LLGoModule;");
     const create = load(globals);
-    const compiled = await WebAssembly.compile(wasm);
-    if (!active) return;
-    guest = await create({
-        noInitialRun: true,
-        noExitRuntime: false,
-        thisProgram: "main.go",
-        print: print(1),
-        printErr: print(2),
-        onExit(code) { status = code; },
-        llgoReportExit(low, high) { explicitExit = [low, high]; },
-        instantiateWasm(imports, receive) {
-            receive(new WebAssembly.Instance(compiled, imports));
-        },
+    // Browsers limit synchronous Wasm instantiation on the main thread.
+    // Emscripten's instantiateWasm hook has no rejection callback, so
+    // propagate both instantiation and factory failures to this promise.
+    guest = await new Promise((resolve, reject) => {
+        const ready = create({
+            noInitialRun: true,
+            noExitRuntime: false,
+            thisProgram: "main.go",
+            print: print(1),
+            printErr: print(2),
+            onExit(code) { status = code; },
+            llgoReportExit(low, high) { explicitExit = [low, high]; },
+            instantiateWasm(imports, receive) {
+                WebAssembly.instantiate(wasm, imports).then(({instance}) => {
+                    if (active) receive(instance);
+                }).catch(reject);
+            },
+        });
+        Promise.resolve(ready).then(resolve, reject);
     });
     if (!active) return;
     const code = guest.callMain([]);

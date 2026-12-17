@@ -20,6 +20,13 @@ import (
 // Only the public object name and signatures must match the Wasm host.
 type actorSpec struct{}
 
+type autoSpec struct{}
+type counterSpec struct{}
+
+func (*autoSpec) Lookup() *counterSpec { panic("called at compile time") }
+func (*counterSpec) Move(int) int      { panic("called at compile time") }
+func (*counterSpec) OnTick(func())     { panic("called at compile time") }
+
 func browserContext(t *testing.T) (*interp.Context, string) {
 	t.Helper()
 	if testing.Short() {
@@ -70,11 +77,31 @@ func TestBrowserIR(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := c.LinkPackage(interp.HostPackage{
+		Path: "example.org/auto/v2/link", ImportPath: "example.org/auto/v2", Name: "auto",
+		Objects: map[string]interp.HostObject{"Counter": {Type: reflect.TypeFor[*counterSpec]()}},
+	}, new(autoSpec)); err != nil {
+		t.Fatal(err)
+	}
 	ir, err := c.CompileIR("guest.go", []byte(`package main
-import ("fmt"; "os"; "time"; "example.org/engine/v4")
+import ("fmt"; "os"; "time"; "example.org/engine/v4"; "example.org/auto/v2")
 var state int
 func main(){
     switch mode := engine.Mode(); mode {
+    case "linked":
+        var p *auto.Counter = auto.Lookup()
+        if p != auto.Lookup() || p.Move(1) != 1 { panic("linked object") }
+        off := p.OnTick(func(){ panic("revoked handler ran") })
+        off()
+        off()
+        // The first live handler must suspend without blocking the second.
+        wake := make(chan struct{})
+        done := make(chan int)
+        p.OnTick(func(){ <-wake; done <- p.Move(2) })
+        p.OnTick(func(){ close(wake) })
+        engine.Start()
+        if <-done != 3 { panic("linked event") }
+        return
     case "events", "eventpanic", "eventlastpanic", "eventexit", "eventhostpanic", "eventcancel":
         a := engine.Lookup(1)
         if a == nil || engine.Lookup(1) != a || engine.Lookup(0) != nil { panic("object identity") }
@@ -142,6 +169,11 @@ const files = require("fs");
 delete globalThis.fs;
 require("./wasm_exec.js");
 globalThis.gameIR = new Uint8Array(files.readFileSync("game.llgo"));
+// Browser main threads reject synchronous construction for large guests.
+// Enforce that restriction for all guest sizes, including the small CI image.
+WebAssembly.Instance = new Proxy(WebAssembly.Instance, {
+  construct() { throw new Error("synchronous WebAssembly.Instance"); }
+});
 const go = new Go();
 WebAssembly.instantiate(files.readFileSync("host.wasm"),go.importObject)
   .then(({instance}) => go.run(instance))
