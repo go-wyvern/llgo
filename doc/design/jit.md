@@ -529,7 +529,7 @@ func main() {
   no host fields. Obtain objects from bindings or callbacks. The bridge
   keeps each distinct object alive until the run ends.
 - Keep `main` alive to receive events. The guest can park on a channel
-  while the JS event loop runs. Each callback executes synchronously and
+  while the JS event loop runs. By default, a callback runs synchronously and
   can call host methods, return values or unsubscribe itself. Return
   promptly to let the browser deliver the next event. Other callback
   parameters retain the call-scoped lifetime described in 3.7.3.
@@ -540,6 +540,108 @@ func main() {
   an error through `RunIR`.
 - Native execution still uses the 3.7.3 bindings. This extension requires
   `TargetJSWasm` at build time and a js/wasm host for replay.
+
+## Stage 3.7.6 browser types and suspendable events
+
+A handler can now wait for the next engine update and keep its Go stack,
+local variables and deferred calls. Register the same guest API on the
+build and replay contexts. The release still uses `RunIR(ir)`.
+
+### Connecting a frame source
+
+Use [`interp.Async` and `interp.Await`](../../interp/async.go) in
+`HostPackage.Funcs` or `HostObject.Methods`. The embedding program supplies
+the event source. In this example, `onKey` subscribes to key presses and
+`next` registers a one-shot listener that receives the next frame's delta
+in seconds. Both registrations return promptly with a cleanup function.
+
+```go
+type keyCode int64
+
+func controls(onKey func(func(keyCode)) func(), next func(func(float64)) func()) interp.HostPackage {
+    return interp.HostPackage{
+        Path: "example.org/controls", Name: "controls",
+        Types: map[string]reflect.Type{"Key": reflect.TypeFor[keyCode]()},
+        Funcs: map[string]any{
+            "OnKey":         interp.Async(onKey),
+            "WaitNextFrame": interp.Await(next),
+        },
+    }
+}
+```
+
+The guest sees ordinary Go calls. This script prints the key and the sum
+of two frame intervals for the first press. It leaves the browser free to
+deliver each new frame.
+
+```go
+package main
+
+import "example.org/controls"
+
+func main() {
+    done := make(chan struct{})
+    started := false
+    off := controls.OnKey(func(k controls.Key) {
+        if started {
+            return
+        }
+        started = true
+        dt := controls.WaitNextFrame()
+        dt += controls.WaitNextFrame()
+        println(int64(k), dt)
+        close(done)
+    })
+    <-done
+    off()
+}
+```
+
+- `Async` starts a guest goroutine per delivery of a void callback.
+  Predicates and callbacks with results remain synchronous. An ordinary
+  3.7.5 subscription retains its original behavior. Handlers can overlap.
+  Unsubscribing stops new deliveries. An already started handler can
+  finish its own work while the guest is still alive.
+- `Await` consumes the last parameter of a host registration, a single
+  completion callback with no results. Its parameters become the return
+  values seen by the guest. Other arguments and the method receiver stay
+  in place. The first completion wins, including inline completion. Each
+  invocation owns a separate subscription and releases it on return.
+- Call an awaitable function from guest main, an `Async` handler or another
+  guest goroutine. Waiting inside a synchronous JS callback fails with a
+  diagnostic because that callback owns the browser stack. Host bindings
+  should register continuations with their scheduler and return promptly.
+  A CPU-bound loop can still block the browser.
+- Keep main alive while processing events. Cancellation, guest exit or an
+  unhandled async panic ends the run and revokes pending completions.
+  An unhandled panic is reported to the caller of `RunIR`.
+
+### Values across the two Wasm heaps
+
+- Register named scalar types and non-empty named interfaces in
+  `HostPackage.Types`. A public name such as `Key` can refer to different
+  implementation types with the same underlying kind. Interface methods
+  must be exported and use supported signatures. A concrete host object
+  and its guest proxy must both implement the interface. Expose the
+  required methods through `HostObject.Methods`.
+- Host functions and methods may be variadic. Callback signatures remain
+  fixed. One-dimensional slices are copied, preserving nil and empty
+  slices. Object elements retain their per-run handle identity.
+- `any` carries nil, supported scalar values, registered object pointers
+  and slices of supported elements, including `[]any`. The bridge checks
+  dynamic type tags and bounds message size, element count and nesting.
+  Arbitrary structs, maps, functions and unregistered pointers cannot
+  travel as dynamic values.
+- Adding unrelated types leaves a saved binding valid. Changing a named
+  scalar's width, a referenced interface method or a binding's callback
+  mode requires recompiling the script. These features target js/wasm.
+
+[The integration test](../../interp/frames_test.go) and its
+[Wasm host](../../interp/testdata/frames/main.go) exercise named keys,
+interface methods, variadic messages, overlapping waits, cancellation,
+panic and replay. Run `go test -count=1 ./interp -run '^TestBrowserFrames$'`
+with the browser toolchain. The host uses `requestAnimationFrame` in a
+browser and `setTimeout` in Node.
 
 ## Execution model
 

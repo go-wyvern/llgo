@@ -12,6 +12,10 @@ import (
 // browserHost serves a single guest instance. The caller owns the JS function.
 func (h hostPackages) browserHost(run *browserRun) js.Func {
 	return hostwire.HandleJS(func(tag int32, req *hostwire.Message, cb js.Value) (*hostwire.Message, error) {
+		if tag == hostwire.Failure {
+			run.fail(errors.New(string(req.Bytes())))
+			return hostwire.New(hostwire.Return), nil
+		}
 		if tag == hostwire.Unsubscribe {
 			var id uint64
 			req.Get(&id)

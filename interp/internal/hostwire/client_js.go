@@ -4,11 +4,33 @@ package hostwire
 
 import (
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"syscall/js"
+	_ "unsafe"
 )
 
 type Callback func(*Message, *Message)
+
+// Only the goroutine handling the synchronous JS call must not park.
+// An Async handler launched from it runs on its own logical goroutine.
+//
+//go:linkname inCallback github.com/xgo-dev/llgo/runtime/internal/runtime.InWasmEvent
+func inCallback() bool
+
+func CheckWait() {
+	if inCallback() {
+		panic("interp: cannot wait in a synchronous callback, use Async for a void event handler")
+	}
+}
+
+// A panic after the event yielded has no synchronous JS caller left.
+func RecoverEvent() {
+	if v := recover(); v != nil {
+		msg := Failed(fmt.Sprintf("interp: async event: %v", v))
+		_, _ = InvokeJS(js.Global().Get("__llgoInterpHost"), msg, js.Null())
+	}
+}
 
 func scriptCallback(args []any) js.Func {
 	// Long-lived handlers should not pin unrelated argument buffers.
@@ -68,6 +90,8 @@ func call(path, name, signature string, args []any, retain bool, results ...any)
 				}()
 				callback = f.Value
 			}
+		} else if v, ok := arg.(Value); ok {
+			v.WriteToMessage(req)
 		} else {
 			req.Put(arg)
 		}
@@ -97,7 +121,11 @@ func call(path, name, signature string, args []any, retain bool, results ...any)
 		}
 	}
 	for _, dst := range results {
-		reply.Get(dst)
+		if v, ok := dst.(Value); ok {
+			v.ReadFromMessage(reply)
+		} else {
+			reply.Get(dst)
+		}
 	}
 	if reply.Len() != 0 {
 		panic("interp: invalid host response")
