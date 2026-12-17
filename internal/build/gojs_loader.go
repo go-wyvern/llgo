@@ -99,6 +99,9 @@ func publishGoJSLoaderFrom(ctx *context, driverOutput string, verbose bool, root
 	if ctx == nil || !needsGoJSLoader(ctx.buildConf, &ctx.crossCompile, driverOutput) {
 		return nil
 	}
+	if capture := ctx.buildConf.captureGoJSFactory; capture != nil {
+		return capture(driverOutput)
+	}
 	if root == "" {
 		return fmt.Errorf("copy %s: LLGO_ROOT is not set", goJSLoaderScriptName)
 	}

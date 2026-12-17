@@ -14,6 +14,7 @@ import (
 func syscall_Exit(code int) {
 	// Asyncify keeps parked fibers alive. A Go process exit must terminate
 	// them and report its status even inside a synchronous JS callback.
+	reportJSExit(int32(code), int32(int64(code)>>32))
 	c.Fflush(nil)
 	emscripten.ForceExit(c.Int(code))
 }

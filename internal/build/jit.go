@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/xgo-dev/llgo/internal/jit"
 	"github.com/xgo-dev/llgo/internal/packages"
@@ -19,7 +20,6 @@ import (
 
 type jitRun struct {
 	image          io.Writer
-	workFile       string
 	kind           jit.ImageKind
 	ctx            stdcontext.Context
 	runner         string
@@ -55,10 +55,6 @@ func BuildJITImage(dir, name string, source []byte, output io.Writer, opts JITIm
 	if output == nil || filepath.Base(name) != name || filepath.Ext(name) != ".go" {
 		return errors.New("llgo: expected a Go filename and image writer")
 	}
-	dir, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
 	conf, err := jitConfig()
 	if err != nil {
 		return err
@@ -68,21 +64,36 @@ func BuildJITImage(dir, name string, source []byte, output io.Writer, opts JITIm
 		return err
 	}
 	defer os.RemoveAll(srcDir)
-	backing := filepath.Join(srcDir, name)
-	if err := os.WriteFile(backing, source, 0600); err != nil {
-		return err
-	}
 	if opts.ReportExit && opts.Kind == jit.Executable {
 		conf.Tags = "llgo.jit"
 	}
 	conf.jit = &jitRun{image: output, kind: opts.Kind}
-	if len(opts.Packages) != 0 {
-		conf.jit.workFile, err = jitWorkspace(dir, srcDir, opts.Packages)
+	return buildScript(conf, dir, srcDir, name, source, opts.Packages)
+}
+
+// Native and GoJS image builds share process-wide target and cache state.
+var scriptCompiler sync.Mutex
+
+func buildScript(conf *Config, dir, srcDir, name string, source []byte, packages map[string]map[string][]byte) error {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	backing := filepath.Join(srcDir, name)
+	if err := os.WriteFile(backing, source, 0600); err != nil {
+		return err
+	}
+	// Keep GoJS dependency resolution in a private workspace even when
+	// the script has no registered packages.
+	if len(packages) != 0 || conf.captureGoJSFactory != nil {
+		conf.scriptWorkFile, err = jitWorkspace(dir, srcDir, packages)
 		if err != nil {
-			return fmt.Errorf("llgo: prepare JIT packages: %w", err)
+			return fmt.Errorf("llgo: prepare script packages: %w", err)
 		}
 		conf.LoaderBuildFlags = append(conf.LoaderBuildFlags, "-mod=readonly")
 	}
+	scriptCompiler.Lock()
+	defer scriptCompiler.Unlock()
 	_, err = Build(Invocation{Dir: dir, Args: []string{backing}, Config: conf})
 	return err
 }

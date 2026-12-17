@@ -118,3 +118,15 @@ func TestContextOwnership(t *testing.T) {
 		t.Fatalf("unexpected program state: %+v", guest)
 	}
 }
+
+func TestIRTarget(t *testing.T) {
+	c := NewContext()
+	c.Target = "unknown"
+	if ir, err := c.CompileIR("main.go", []byte("package main; func main() {}")); ir != nil || err == nil || !strings.Contains(err.Error(), "unknown IR target") {
+		t.Fatalf("unexpected target accepted: %d, %v", len(ir), err)
+	}
+	c.Target = TargetJSWasm
+	if _, err := c.LoadInterp("main.go", "package main; func main() {}"); err == nil || !strings.Contains(err.Error(), "CompileIR") {
+		t.Fatalf("target ignored: %v", err)
+	}
+}

@@ -3,11 +3,17 @@
 package interp
 
 import (
+	_ "embed"
+	"fmt"
 	"maps"
 	"path/filepath"
 
+	"github.com/xgo-dev/llgo/interp/internal/jsimage"
 	"github.com/xgo-dev/llgo/jit"
 )
+
+//go:embed internal/hostwire/client_darwin.go
+var nativeClient []byte
 
 func (c *Context) native() *jit.Context {
 	compiler := jit.NewContext()
@@ -19,7 +25,7 @@ func (c *Context) native() *jit.Context {
 
 func (c *Context) compiler() *jit.Context {
 	compiler := c.native()
-	compiler.Packages = c.hosts.sources()
+	compiler.Packages = c.hosts.sources(map[string][]byte{"message.go": protocol, "client.go": nativeClient})
 	if compiler.Packages[wirePath] != nil {
 		compiler.ServeHost = maps.Clone(c.hosts).serve
 	}
@@ -35,6 +41,9 @@ func (c *Context) compileIR(pkg *Package) ([]byte, error) {
 }
 
 func (c *Context) runIR(ir []byte) (int, error) {
+	if jsimage.HasHeader(ir) {
+		return 2, fmt.Errorf("%w: js/wasm image requires a js/wasm host", ErrUnsupported)
+	}
 	// A saved image may request bindings even when the new host has none.
 	// Keep the dispatcher available to diagnose a missing registration.
 	runner := c.native()

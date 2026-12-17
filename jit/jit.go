@@ -54,9 +54,6 @@ type Program struct {
 	closed bool
 }
 
-// The compiler has process-wide target and cache state.
-var compiler sync.Mutex
-
 // Build compiles a Go main file supplied as bytes. Its imports (including
 // host packages) are built by LLGo and captured with the two IR modules.
 func (c *Context) Build(name string, source []byte) (*Program, error) {
@@ -86,8 +83,6 @@ func (c *Context) buildFile(name string, source []byte, path string, kind jit.Im
 }
 
 func (c *Context) buildImage(name string, source []byte, w io.Writer, kind jit.ImageKind) error {
-	compiler.Lock()
-	defer compiler.Unlock()
 	opts := build.JITImageOptions{Kind: kind, ReportExit: c.ReportExit, Packages: c.Packages}
 	return build.BuildJITImage(c.Dir, name, source, w, opts)
 }

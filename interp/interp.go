@@ -29,14 +29,20 @@ const (
 	EnableCachedReg Mode = 1 << 14
 )
 
+// TargetJSWasm selects a browser image for CompileIR. Run the returned
+// bytes in a js/wasm host using RunIR.
+const TargetJSWasm = "js/wasm"
+
 // ErrUnsupported means there is no execution backend for this target.
 var ErrUnsupported = errors.New("interp: execution is unavailable on this target")
 
 // Context configures new interpreters. Dir is the module and working directory.
 // Runner selects the native llgo-jit executable. RunContext, when non-nil,
-// controls RunInterp and RunIR. Do not modify a Context during use.
+// controls RunInterp and RunIR. Target selects the CompileIR output (empty
+// for native, TargetJSWasm for browsers). Do not modify a Context during use.
 type Context struct {
 	Mode           Mode
+	Target         string
 	Dir, Runner    string
 	Stdin          *os.File
 	Stdout, Stderr io.Writer
@@ -153,7 +159,15 @@ func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
 	if err := c.checkMode(); err != nil {
 		return nil, err
 	}
-	ir, err := c.compileIR(pkg)
+	var ir []byte
+	switch c.Target {
+	case "":
+		ir, err = c.compileIR(pkg)
+	case TargetJSWasm:
+		ir, err = c.compileJSIR(pkg)
+	default:
+		return nil, fmt.Errorf("interp: unknown IR target %q", c.Target)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("interp: compile %s: %w", filename, err)
 	}
@@ -162,7 +176,9 @@ func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
 
 // RunIR runs a trusted image from CompileIR without loading the source.
 // Each run starts fresh with os.Args set to []string{"main.go"}. RunIR
-// leaves ir unchanged. Exit and cancellation semantics match RunInterp.
+// leaves ir unchanged. On js/wasm, use an image built for TargetJSWasm.
+// Browser execution runs trusted WebAssembly and its embedded JS factory
+// in the current JS realm. It cannot preempt synchronous code.
 func (c *Context) RunIR(ir []byte) (int, error) {
 	if err := c.checkMode(); err != nil {
 		return 2, err
@@ -177,6 +193,9 @@ func (c *Context) NewInterp(pkg *Package) (*Interp, error) {
 	}
 	if err := c.checkMode(); err != nil {
 		return nil, err
+	}
+	if c.Target != "" {
+		return nil, fmt.Errorf("interp: target %q requires CompileIR", c.Target)
 	}
 	p, err := c.compile(pkg)
 	if err != nil {

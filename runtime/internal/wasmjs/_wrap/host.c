@@ -11,6 +11,10 @@
 
 EM_JS_DEPS(llgo_js_host, "$getWasmTableEntry,$Asyncify,$Fibers,$ExitStatus,emscripten_stack_get_base,emscripten_stack_get_end,emscripten_stack_set_limits");
 
+EM_JS(void, llgo_js_report_exit, (int32_t low, int32_t high), {
+    Module['llgoReportExit']?.(low, high);
+});
+
 EM_JS_DEPS(llgo_js_random_data, "$llgoRandomFill");
 EM_JS(void, llgo_js_random_data, (uint8_t *data, size_t length), {
     const start = Number(data);
