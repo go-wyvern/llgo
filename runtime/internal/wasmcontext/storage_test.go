@@ -104,3 +104,37 @@ func TestStorageDefaultSize(t *testing.T) {
 	}
 	freeStorage(stack, asyncify, func(unsafe.Pointer) {})
 }
+
+func TestStackCache(t *testing.T) {
+	var pool stackCache
+	pairs := make([]stackPair, len(pool.pairs))
+	for i := range pairs {
+		pair := stackPair{unsafe.Pointer(new(byte)), unsafe.Pointer(new(byte))}
+		pairs[i] = pair
+		if !pool.put(pair, defaultStackSize, defaultAsyncifyStackSize) {
+			t.Fatal("rejected default-size pair")
+		}
+	}
+	if pool.put(pairs[0], defaultStackSize, defaultAsyncifyStackSize) {
+		t.Fatal("cache exceeded bound")
+	}
+	if pool.take(defaultStackSize+1) != (stackPair{}) {
+		t.Fatal("custom stack used cache")
+	}
+	for i := range pairs {
+		size := uintptr(0)
+		if i%2 != 0 {
+			size = defaultStackSize
+		}
+		if got := pool.take(size); got != pairs[len(pairs)-i-1] {
+			t.Fatal("unexpected or duplicated stack pair")
+		}
+		if pool.pairs[pool.n] != (stackPair{}) {
+			t.Fatal("active buffers still referenced by cache")
+		}
+	}
+	if pool.take(0) != (stackPair{}) || pool.put(stackPair{}, defaultStackSize, defaultAsyncifyStackSize) ||
+		pool.put(pairs[0], defaultStackSize+1, defaultAsyncifyStackSize) || pool.put(pairs[0], defaultStackSize, defaultAsyncifyStackSize+1) {
+		t.Fatal("accepted empty or mismatched pair")
+	}
+}

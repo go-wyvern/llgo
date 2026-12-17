@@ -27,6 +27,8 @@ import (
 
 type Entry = emscripten.FiberEntry
 
+var stacks stackCache
+
 // Context wraps the Emscripten Fiber ABI used by JavaScript hosts.
 type Context struct {
 	fiber         emscripten.Fiber
@@ -37,22 +39,28 @@ type Context struct {
 }
 
 func (ctx *Context) Init(entry Entry, arg unsafe.Pointer, stackSize uintptr, alloc func(uintptr) unsafe.Pointer, free func(unsafe.Pointer)) bool {
-	stack, stackSize, asyncifyStack, asyncifySize, ok := allocStorage(stackSize, alloc, free)
-	if !ok {
-		return false
+	var pair stackPair
+	if reuseStacks {
+		pair = stacks.take(stackSize)
 	}
-	ctx.stack = stack
-	ctx.stackSize = stackSize
-	ctx.asyncifyStack = asyncifyStack
-	ctx.asyncifySize = asyncifySize
+	if pair.stack != nil {
+		ctx.stack, ctx.stackSize = pair.stack, defaultStackSize
+		ctx.asyncifyStack, ctx.asyncifySize = pair.asyncify, defaultAsyncifyStackSize
+	} else {
+		var ok bool
+		ctx.stack, ctx.stackSize, ctx.asyncifyStack, ctx.asyncifySize, ok = allocStorage(stackSize, alloc, free)
+		if !ok {
+			return false
+		}
+	}
 	emscripten.FiberInit(
 		&ctx.fiber,
 		entry,
 		arg,
-		stack,
-		stackSize,
-		asyncifyStack,
-		asyncifySize,
+		ctx.stack,
+		ctx.stackSize,
+		ctx.asyncifyStack,
+		ctx.asyncifySize,
 	)
 	return true
 }
@@ -84,6 +92,8 @@ func (ctx *Context) Close(free func(unsafe.Pointer)) {
 	if ctx.asyncifyStack != nil {
 		c.Memset(ctx.asyncifyStack, 0, ctx.asyncifySize)
 	}
-	freeStorage(ctx.stack, ctx.asyncifyStack, free)
+	if !reuseStacks || !stacks.put(stackPair{ctx.stack, ctx.asyncifyStack}, ctx.stackSize, ctx.asyncifySize) {
+		freeStorage(ctx.stack, ctx.asyncifyStack, free)
+	}
 	*ctx = Context{}
 }
