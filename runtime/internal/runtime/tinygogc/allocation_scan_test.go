@@ -8,7 +8,10 @@
 
 package tinygogc
 
-import "testing"
+import (
+	"testing"
+	"unsafe"
+)
 
 func TestOccupiedStates(t *testing.T) {
 	for states := uint64(0); states < 256; states++ {
@@ -54,6 +57,60 @@ func TestAllocScanRevisitsEveryCursor(t *testing.T) {
 					if index == cursor {
 						break
 					}
+				}
+			}
+		}
+	}
+}
+
+func TestFreeRunStep(t *testing.T) {
+	var states [4]uint64
+	meta := unsafe.Pointer(&states[0])
+	for _, tc := range []struct {
+		offset, end, cursor, need, want uintptr
+	}{
+		{0, 128, 0, 128, 128},
+		{0, 128, 64, 128, 64}, // revisit the cursor
+		{0, 128, 27, 128, 1},
+		{0, 87, 0, 128, 64}, // segment boundary
+		{0, 128, 0, 33, 32}, // request boundary
+		{32, 128, 0, 31, 1},
+		{32, 128, 0, 96, 96},
+		{33, 128, 0, 95, 1}, // partial byte
+		{36, 128, 0, 92, 1}, // unaligned word
+	} {
+		limit := advanceAllocScan(tc.offset, tc.end, tc.cursor, tc.need)
+		if got := freeRunStep(meta, tc.offset, limit-tc.offset); got != tc.want {
+			t.Fatalf("%+v: step %d", tc, got)
+		}
+	}
+	for i := range states {
+		for bit := uint(0); bit < 64; bit++ {
+			states[i] = uint64(1) << bit
+			want := uintptr(i) * blocksPerScanWord
+			if i == 0 {
+				want = 1
+			}
+			if got := freeRunStep(meta, 0, 128); got != want {
+				t.Fatalf("word %d, bit %d: step %d, want %d", i, bit, got, want)
+			}
+		}
+		states[i] = 0
+	}
+}
+
+func TestFullStateRange(t *testing.T) {
+	for start := uintptr(0); start < 36; start++ {
+		for end := start; end <= start+70; end++ {
+			first, last := fullStateRange(start, end)
+			if first < start || last < first || last > end {
+				t.Fatalf("[%d,%d) returned [%d,%d)", start, end, first, last)
+			}
+			for i := start; i < end; i++ {
+				byteStart := i - i%blocksPerStateByte
+				want := byteStart >= start && byteStart+blocksPerStateByte <= end
+				if (first <= i && i < last) != want {
+					t.Fatalf("[%d,%d) block %d: incorrect bulk range [%d,%d)", start, end, i, first, last)
 				}
 			}
 		}

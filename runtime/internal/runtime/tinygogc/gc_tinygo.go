@@ -107,11 +107,9 @@ type gcFinalizerHooks struct {
 // Some globals + constants for the entire GC.
 
 const (
-	wordsPerBlock      = 4 // number of pointers in an allocated block
-	bytesPerBlock      = wordsPerBlock * unsafe.Sizeof(heapStart)
-	stateBits          = 2 // how many bits a block state takes (see blockState type)
-	blocksPerStateByte = 8 / stateBits
-	markStackSize      = 8 * unsafe.Sizeof((*int)(nil)) // number of to-be-marked blocks to queue before forcing a rescan
+	wordsPerBlock = 4 // number of pointers in an allocated block
+	bytesPerBlock = wordsPerBlock * unsafe.Sizeof(heapStart)
+	markStackSize = 8 * unsafe.Sizeof((*int)(nil)) // number of to-be-marked blocks to queue before forcing a rescan
 )
 
 // this function MUST be initalized first, which means it's required to be initalized before runtime
@@ -324,6 +322,34 @@ func gcMarkFreeIn(segment *heapSegment, blockAddr uintptr) {
 	*(*[wordsPerBlock]uintptr)(unsafe.Pointer(gcAddressOfIn(segment, blockAddr))) = [wordsPerBlock]uintptr{}
 }
 
+// gcFillRun installs tails in a proven free range or releases one complete
+// allocation. Preserve unrelated state bits in the first and last bytes.
+// The caller holds gcMutex and the run is entirely inside one segment.
+func gcFillRun(segment *heapSegment, start, end uintptr, release bool) {
+	first, last := fullStateRange(start-segment.first, end-segment.first)
+	first += segment.first
+	last += segment.first
+	for block := start; block < end; {
+		if block == first {
+			value := c.Int(blockStateByteAllTails)
+			if release {
+				value = 0
+				c.Memset(unsafe.Pointer(gcAddressOfIn(segment, first)), 0, (last-first)*bytesPerBlock)
+			}
+			metadata := segment.metadata + (first-segment.first)/blocksPerStateByte
+			c.Memset(unsafe.Pointer(metadata), value, (last-first)/blocksPerStateByte)
+			block = last
+			continue
+		}
+		if release {
+			gcMarkFreeIn(segment, block)
+		} else {
+			gcSetStateIn(segment, block, blockStateTail)
+		}
+		block++
+	}
+}
+
 // unmark changes the state of the block from mark to head. It must be marked
 // before calling this function.
 func gcUnmark(blockAddr uintptr) {
@@ -448,8 +474,13 @@ func Alloc(size uintptr) unsafe.Pointer {
 			index = advanceAllocScan(index, segment.last, nextAlloc, step)
 			continue
 		}
-		numFreeBlocks++
-		index++
+		step := uintptr(1)
+		if trackAtomicHeads && !gcDebug && neededBlocks-numFreeBlocks >= blocksPerScanWord {
+			limit := advanceAllocScan(index, segment.last, nextAlloc, neededBlocks-numFreeBlocks)
+			step = freeRunStep(unsafe.Pointer(segment.metadata), index-segment.first, limit-index)
+		}
+		numFreeBlocks += step
+		index += step
 
 		// Are we finished?
 		if numFreeBlocks == neededBlocks {
@@ -459,8 +490,12 @@ func Alloc(size uintptr) unsafe.Pointer {
 
 			// Set the following blocks as being allocated.
 			gcSetStateIn(segment, thisAlloc, blockStateHead)
-			for i := thisAlloc + 1; i != nextAlloc; i++ {
-				gcSetStateIn(segment, i, blockStateTail)
+			if trackAtomicHeads && !gcDebug && neededBlocks >= blocksPerScanWord {
+				gcFillRun(segment, thisAlloc+1, nextAlloc, false)
+			} else {
+				for i := thisAlloc + 1; i != nextAlloc; i++ {
+					gcSetStateIn(segment, i, blockStateTail)
+				}
 			}
 			ret := c.Memset(unsafe.Pointer(gcAddressOfIn(segment, thisAlloc)), 0, size)
 			hooks := finalizerHooks
@@ -526,8 +561,12 @@ func Free(ptr unsafe.Pointer) {
 		atomicHeads.forget(head)
 	}
 	end := gcFindNext(head)
-	for block = head; block < end; block++ {
-		gcMarkFree(block)
+	if trackAtomicHeads && !gcDebug && end-head >= blocksPerScanWord {
+		gcFillRun(segmentForBlock(head), head, end, true)
+	} else {
+		for block = head; block < end; block++ {
+			gcMarkFree(block)
+		}
 	}
 	gcFrees++
 	gcFreedBlocks += uint64(end - head)
