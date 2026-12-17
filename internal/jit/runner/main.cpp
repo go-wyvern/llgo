@@ -13,7 +13,7 @@ using namespace llvm;
 using namespace llvm::orc;
 
 static Expected<ThreadSafeModule> readModule(MemoryBufferRef Input,
-                                             const Triple &Host) {
+                                             const Triple &Host, bool IsEntry) {
   auto Context = std::make_unique<LLVMContext>();
   SMDiagnostic Diagnostic;
   auto M = parseIR(Input, Diagnostic, *Context);
@@ -36,6 +36,9 @@ static Expected<ThreadSafeModule> readModule(MemoryBufferRef Input,
   if (verifyModule(*M, &errs()))
     return createStringError("invalid LLVM module");
 
+  if (!IsEntry)
+    return ThreadSafeModule(std::move(M), std::move(Context));
+
   // Never fall through to a host-process definition of main. Check the ABI
   // before casting the lookup result to a function pointer.
   auto *Main = M->getFunction("main");
@@ -50,9 +53,15 @@ static Expected<ThreadSafeModule> readModule(MemoryBufferRef Input,
   return ThreadSafeModule(std::move(M), std::move(Context));
 }
 
-static Expected<int> run(MemoryBufferRef Input, ArrayRef<char *> Archives,
+static Expected<int> run(MemoryBufferRef Input, ArrayRef<char *> Inputs,
                          int Argc, char **Argv) {
-  auto JIT = LLJITBuilder().create();
+  LLJITBuilder Builder;
+#ifdef LLGO_ORC_RUNTIME
+  // Mach-O thread-local variables in the LLGo runtime need native TLV
+  // support, which is provided by the matching compiler-rt ORC archive.
+  Builder.setPlatformSetUp(ExecutorNativePlatform(LLGO_ORC_RUNTIME));
+#endif
+  auto JIT = Builder.create();
   if (!JIT)
     return JIT.takeError();
   auto &J = **JIT;
@@ -62,20 +71,44 @@ static Expected<int> run(MemoryBufferRef Input, ArrayRef<char *> Archives,
     logAllUnhandledErrors(std::move(Err), errs(), "llgo-jit: ");
   });
 
-  auto Module = readModule(Input, J.getTargetTriple());
-  if (!Module)
-    return Module.takeError();
-
   auto &JD = J.getMainJITDylib();
-  for (const auto *Path : Archives) {
-    auto Generator =
-        StaticLibraryDefinitionGenerator::Load(J.getObjLinkingLayer(), Path);
-    if (!Generator)
-      return Generator.takeError();
-    JD.addGenerator(std::move(*Generator));
+  size_t EntrySize = 0;
+  for (const auto *Arg : Inputs) {
+    StringRef Path(Arg);
+    if (Path.consume_front("--entry-size=")) {
+      if (EntrySize || Path.getAsInteger(10, EntrySize) || !EntrySize ||
+          EntrySize >= Input.getBufferSize())
+        return createStringError("invalid entry module size");
+    } else if (Path.consume_front("--dylib=")) {
+      auto Generator = DynamicLibrarySearchGenerator::Load(
+          Path.str().c_str(), J.getDataLayout().getGlobalPrefix());
+      if (!Generator)
+        return Generator.takeError();
+      JD.addGenerator(std::move(*Generator));
+    } else {
+      auto Generator =
+          StaticLibraryDefinitionGenerator::Load(J.getObjLinkingLayer(), Arg);
+      if (!Generator)
+        return Generator.takeError();
+      JD.addGenerator(std::move(*Generator));
+    }
   }
 
-  if (auto Err = J.addIRModule(std::move(*Module)))
+  auto AddModule = [&](MemoryBufferRef Buffer, bool IsEntry) -> Error {
+    auto Module = readModule(Buffer, J.getTargetTriple(), IsEntry);
+    if (!Module)
+      return Module.takeError();
+    return J.addIRModule(std::move(*Module));
+  };
+  if (EntrySize) {
+    // The IR parser requires a NUL terminator after each buffer.
+    auto Entry = MemoryBuffer::getMemBufferCopy(
+        Input.getBuffer().take_front(EntrySize), "entry");
+    if (auto Err = AddModule(Entry->getMemBufferRef(), true))
+      return std::move(Err);
+    Input = MemoryBufferRef(Input.getBuffer().drop_front(EntrySize), "main");
+  }
+  if (auto Err = AddModule(Input, !EntrySize))
     return std::move(Err);
   auto Entry = J.lookup("main");
   if (!Entry)
@@ -93,7 +126,8 @@ int main(int argc, char **argv) {
   while (Sep < argc && StringRef(argv[Sep]) != "--")
     ++Sep;
   if (Sep + 1 >= argc) {
-    errs() << "usage: llgo-jit [archive ...] -- program [args ...]\n";
+    errs() << "usage: llgo-jit [--entry-size=N] [archive ...] [--dylib=path "
+              "...] -- program [args ...]\n";
     return 1;
   }
 

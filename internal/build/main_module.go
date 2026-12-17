@@ -137,13 +137,21 @@ func genMainModule(ctx *context, rtPkgPath string, pkg *packages.Package, cfg *g
 		LPkg: mainPkg,
 	}
 
-	runtimeStub := defineWeakNoArgStub(mainPkg, "runtime.init")
+	// ORC can materialize a weak stub before extracting the archive member
+	// that defines the real initializer. Declare known providers instead.
+	optionalInit := func(name string) llssa.Function {
+		if ctx.buildConf.jit != nil && slices.Contains(cfg.packageInits, name) {
+			return declareNoArgFunc(mainPkg, name)
+		}
+		return defineWeakNoArgStub(mainPkg, name)
+	}
+	runtimeStub := optionalInit("runtime.init")
 	var godebugInit llssa.Function
 	if _, ok := cfg.abiSymbols["runtime.godebugDefault"]; ok && cfg.defaultGODEBUG != "" {
 		godebugInit = defineDefaultGODEBUGInit(mainPkg, cfg.defaultGODEBUG)
 	}
 	// TODO(lijie): workaround for syscall patch
-	defineWeakNoArgStub(mainPkg, "syscall.init")
+	optionalInit("syscall.init")
 	if emscriptenSchedulerProofEnabled(ctx) && !ctx.probeEmscriptenScheduler {
 		defineEmscriptenSchedulerMarker(mainPkg)
 	}

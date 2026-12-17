@@ -64,15 +64,21 @@ func TestRunner(t *testing.T) {
 	bitcode := tool(t, callArchive, filepath.Join(bin, "llvm-as"), "-o", "-", "-")
 
 	for _, tc := range []struct {
-		name     string
-		module   []byte
-		archives []string
-		status   int
-		stdout   string
-		wantErr  string
+		name      string
+		module    []byte
+		main      []byte
+		libraries []string
+		archives  []string
+		status    int
+		stdout    string
+		wantErr   string
 	}{
 		{name: "IR", module: []byte(callArchive), archives: []string{archive}, status: 42},
 		{name: "bitcode", module: bitcode, archives: []string{archive}, status: 42},
+		{name: "two modules", module: bitcode, main: []byte("define i32 @archive_value(i32) { ret i32 42 }"), status: 42},
+		{name: "invalid second module", module: bitcode, main: []byte("invalid IR"), status: 1, wantErr: "error:"},
+		{name: "invalid split", main: bitcode, status: 1, wantErr: "invalid entry module size"},
+		{name: "missing library", module: bitcode, libraries: []string{filepath.Join(dir, "missing.dylib")}, status: 1, wantErr: "missing.dylib"},
 		{name: "archive order", module: []byte(callArchive), archives: []string{alternate, archive}, status: 7},
 		{name: "missing symbol", module: []byte(callArchive), status: 1, wantErr: "archive_value"},
 		{name: "missing archive", module: []byte(callArchive), archives: []string{filepath.Join(dir, "missing.a")}, status: 1, wantErr: "missing.a"},
@@ -120,7 +126,8 @@ define i32 @main(i32, ptr) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			cmd := Command(ctx, runner, tc.module, tc.archives, "demo", "hello world")
+			program := Program{Entry: tc.module, Main: tc.main, Archives: tc.archives, Libraries: tc.libraries}
+			cmd := program.Command(ctx, runner, "demo", "hello world")
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			if err := cmd.Run(); err != nil {
