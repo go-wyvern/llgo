@@ -4,9 +4,13 @@ package interp
 
 import (
 	"bytes"
+	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"strconv"
+
+	"golang.org/x/mod/module"
 )
 
 // linkImports redirects only the main file's exact host imports. Putting the
@@ -48,4 +52,41 @@ func (h hostPackages) linkImports(src []byte) ([]byte, error) {
 	}
 	out.Write(src[start:])
 	return out.Bytes(), nil
+}
+
+// wrapMain gives an application control over when to start its script.
+// Both packages are compiled normally, so they share types and runtime
+// state. Leave the script's imports and source directives intact.
+func wrapMain(src []byte, path string) ([]byte, error) {
+	if err := module.CheckImportPath(path); err != nil || path == "C" || path == "unsafe" || path == wirePath {
+		return nil, fmt.Errorf("interp: invalid bootstrap package %q", path)
+	}
+	set := token.NewFileSet()
+	file, err := parser.ParseFile(set, "main.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	alias := "__llgoBootstrap"
+	for bytes.Contains(src, []byte(alias)) {
+		alias += "_"
+	}
+	f := set.File(file.Pos())
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != "main" || fn.Body == nil {
+			continue
+		}
+		var out bytes.Buffer
+		at := f.Offset(file.Name.End())
+		begin, end := f.Offset(fn.Body.Lbrace)+1, f.Offset(fn.Body.Rbrace)
+		out.Write(src[:at])
+		fmt.Fprintf(&out, "; import %s %q", alias, path)
+		out.Write(src[at:begin])
+		fmt.Fprintf(&out, "%s.Main(func(){", alias)
+		out.Write(src[begin:end])
+		out.WriteString("})")
+		out.Write(src[end:])
+		return out.Bytes(), nil
+	}
+	return nil, fmt.Errorf("interp: missing main function")
 }

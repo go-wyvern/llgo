@@ -529,6 +529,83 @@ async function runKind(kind, argv) {
 	}
 }
 
+func TestGoJSLoaderRunIR(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is required")
+	}
+	loader, err := filepath.Abs(filepath.Join("..", "..", "targets", goJSLoaderScriptName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const script = `
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+globalThis.crypto ||= crypto.webcrypto;
+const previous = globalThis.LLGoModule = () => { throw Error("unexpected bundled factory"); };
+require(process.argv[1]);
+function image(source, wasm = Buffer.from([0,97,115,109,1,0,0,0])) {
+  const header = Buffer.alloc(16);
+  header.write("LLGOWM01");
+  header.writeUInt32LE(wasm.length, 8);
+  header.writeUInt32LE(Buffer.byteLength(source), 12);
+  const data = Buffer.concat([header, wasm, Buffer.from(source)]);
+  return Buffer.concat([data, crypto.createHash('sha256').update(data).digest()]);
+}
+function factory(options) {
+  return new Promise(resolve => {
+    options.instantiateWasm({}, instance => {
+      if (!(instance instanceof WebAssembly.Instance)) throw Error("missing instance");
+      resolve({
+        Asyncify: {currData: 1, whenDone() {return new Promise(done => globalThis.finish = done)}},
+        callMain() {globalThis.started = true;},
+      });
+    });
+  });
+}
+const source = 'var LLGoModule = ' + factory + '; if (typeof module !== "undefined") throw Error("UMD leak")';
+const run = async () => {
+  const original = image(source);
+  const bytes = Buffer.concat([Buffer.alloc(3), original, Buffer.alloc(3)]).subarray(3, -3);
+  const pending = Go.runIR(bytes);
+  // The input may be a slice of a reusable buffer.
+  bytes.fill(0);
+  const {done} = await pending;
+  assert.equal(globalThis.started, true);
+  assert.equal(globalThis.LLGoModule, previous);
+  assert.equal(globalThis.__llgoFactories, undefined);
+  assert.equal(globalThis.__llgoInterpHost, undefined);
+  globalThis.finish(0);
+  assert.equal(await done, 0);
+
+  await assert.rejects(Go.runIR(original.subarray(0, 15)), /header/);
+  const bad = Buffer.from(original);
+  bad.writeUInt32LE(0xffffffff, 12);
+  await assert.rejects(Go.runIR(bad), /lengths/);
+  const tampered = image('globalThis.evaluated = true;');
+  tampered[tampered.length - 1] ^= 1;
+  await assert.rejects(Go.runIR(tampered), /checksum/);
+  await assert.rejects(Go.runIR(image('globalThis.evaluated = true;', Buffer.alloc(8))), /module header/);
+  assert.equal(globalThis.evaluated, undefined);
+  await assert.rejects(Go.runIR(image(' ')), /missing JavaScript factory/);
+  await assert.rejects(Go.runIR(image(source, Buffer.from([0,97,115,109,1,0,0,0,255]))), WebAssembly.CompileError);
+  const rejected = image('var LLGoModule = o => {o.instantiateWasm({}, () => {}); return Promise.reject(Error("init failed"))}');
+  await assert.rejects(Go.runIR(rejected), /init failed/);
+  const throws = image('var LLGoModule = o => {o.instantiateWasm({}, () => {}); return {callMain() {throw Error("main failed")}}}');
+  await assert.rejects(Go.runIR(throws), /main failed/);
+  const exits = image('var LLGoModule = o => {o.instantiateWasm({}, () => {}); return {callMain() {o.onExit(7)}}}');
+  const another = await Go.runIR(Uint8Array.from(exits).buffer);
+  assert.equal(await another.done, 7);
+};
+const timeout = setTimeout(() => {throw Error("Go.runIR did not settle")}, 5000);
+run().catch(err => {console.error(err); process.exitCode = 1}).finally(() => clearTimeout(timeout));
+`
+	cmd := exec.CommandContext(t.Context(), node, "--unhandled-rejections=strict", "-e", script, loader)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("standalone loader: %v\n%s", err, out)
+	}
+}
+
 func TestGoJSWasmMarker(t *testing.T) {
 	if got := goJSWasmMarker([]byte(goJSWasmMarkerPrefix + "foo")); got != "foo" {
 		t.Fatalf("marker without newline = %q", got)

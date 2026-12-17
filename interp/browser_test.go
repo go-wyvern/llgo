@@ -49,6 +49,87 @@ func browserContext(t *testing.T) (*interp.Context, string) {
 	return c, root
 }
 
+// The application and script share an ordinary Go package and its actual
+// types, including a private field and a callback that suspends. Replaying
+// the image requires neither a second Wasm instance nor the source module.
+func TestStandaloneBrowserIR(t *testing.T) {
+	c, root := browserContext(t)
+	c.Bootstrap = "example.org/app/boot"
+	files := map[string]string{
+		"go.mod": "module example.org/app\n\ngo 1.25\n",
+		"counter/counter.go": `package counter
+type Count struct { value int }
+type Object struct { Count }
+func (c *Count) Add(delta int) { c.value += delta }
+func (c *Count) Value() int { return c.value }
+var Current Object
+`,
+		"boot/boot.go": `package boot
+import ("example.org/app/counter"; "syscall/js")
+func Main(entry func()) {
+	counter.Current.Add(40)
+	ready := make(chan struct{})
+	resume := js.FuncOf(func(js.Value, []js.Value) any { close(ready); return nil })
+	defer resume.Release()
+	js.Global().Set("resumeApp", resume)
+	<-ready
+	entry()
+	js.Global().Set("total", counter.Current.Value())
+}
+`,
+	}
+	for name, body := range files {
+		path := filepath.Join(c.Dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ir, err := c.CompileIR("main.go", []byte(`package main
+import "example.org/app/counter"
+func main() { counter.Current.Add(2) }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := t.TempDir()
+	if err := os.WriteFile(filepath.Join(release, "app.llgo"), ir, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "-e", `
+const fs = require("fs");
+globalThis.crypto ??= require("crypto").webcrypto;
+delete globalThis.fs;
+require(process.argv[1]);
+let count = 0;
+const instantiate = WebAssembly.instantiate;
+WebAssembly.instantiate = (...args) => { count++; return instantiate(...args); };
+(async () => {
+    const ir = fs.readFileSync("app.llgo");
+    for (let i = 1; i <= 2; ++i) {
+        delete globalThis.total;
+        delete globalThis.resumeApp;
+        const {done} = await Go.runIR(ir);
+        if (globalThis.total !== undefined || typeof globalThis.resumeApp !== "function")
+            throw Error("entry ran before startup");
+        globalThis.resumeApp();
+        if (await done !== 0 || globalThis.total !== 42 || count !== i || globalThis.__llgoInterpHost !== undefined)
+            throw Error("standalone replay failed");
+    }
+    console.log("single module passed");
+})().catch(e => { console.error(e); process.exitCode = 1; });
+`, filepath.Join(root, "targets", "wasm_exec.js"))
+	cmd.Dir = release
+	cmd.Env = append(cmd.Environ(), "PATH=", "LLGO_ROOT=")
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "single module passed") {
+		t.Fatalf("standalone replay: %v\n%s", err, out)
+	}
+}
+
 // Compile both sides with LLGo. Node supplies the WebAssembly engine for CI.
 func TestBrowserIR(t *testing.T) {
 	c, root := browserContext(t)

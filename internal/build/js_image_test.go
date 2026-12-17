@@ -29,7 +29,7 @@ func TestBuildJSImage(t *testing.T) {
 	const mod = "module example.org/app\n\ngo 1.25\n"
 	writeFile(t, filepath.Join(dir, "go.mod"), mod)
 	const invalid = `package main; func main() { missingFunction() }`
-	if wasm, factory, err := BuildJSImage(dir, "bad.go", []byte(invalid), nil); err == nil ||
+	if wasm, factory, err := BuildJSImage(dir, "bad.go", []byte(invalid), JSImageOptions{}); err == nil ||
 		!strings.Contains(err.Error(), "missingFunction") || wasm != nil || factory != nil {
 		t.Fatalf("expected compiler diagnostic with no image: %v", err)
 	}
@@ -37,7 +37,7 @@ func TestBuildJSImage(t *testing.T) {
 	packages := map[string]map[string][]byte{
 		"host": {"host_js.go": []byte("//go:build llgo.interp && wasm\n\npackage host; func Answer() int { return 42 }")},
 	}
-	wasm, factory, err := BuildJSImage(dir, "demo.go", []byte(source), packages)
+	wasm, factory, err := BuildJSImage(dir, "demo.go", []byte(source), JSImageOptions{Packages: packages})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ factory({
 }
 
 func TestBuildJSImageRejectsInvalidFilename(t *testing.T) {
-	if wasm, factory, err := BuildJSImage(t.TempDir(), "../outside.go", nil, nil); err == nil || wasm != nil || factory != nil {
+	if wasm, factory, err := BuildJSImage(t.TempDir(), "../outside.go", nil, JSImageOptions{}); err == nil || wasm != nil || factory != nil {
 		t.Fatalf("invalid filename: %v", err)
 	}
 }

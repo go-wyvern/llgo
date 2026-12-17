@@ -29,8 +29,14 @@ func (c *Context) compileJSIR(pkg *Package) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.Bootstrap != "" {
+		src, err = wrapMain(src, c.Bootstrap)
+		if err != nil {
+			return nil, err
+		}
+	}
 	packages := c.hosts.sources(map[string][]byte{"message.go": protocol, "client_js.go": jsClient, "message_js.go": jsMessage, "value.go": jsValues})
-	wasm, factory, err := build.BuildJSImage(c.Dir, filepath.Base(pkg.filename), src, packages)
+	wasm, factory, err := build.BuildJSImage(c.Dir, filepath.Base(pkg.filename), src, build.JSImageOptions{Packages: packages, Optimize: c.OptimizeWasm})
 	if err != nil {
 		return nil, err
 	}
