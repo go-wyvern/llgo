@@ -133,6 +133,10 @@ with an LLGo runtime matching the compiler, run
 GOOS=js GOARCH=wasm llgo build -tags=llgo.dylink,llgo.wasm.nocallers -pclntab=none -O2 -o host.wasm .
 ```
 
+- For dynamic hosts built at `-O3`, `-Os` or `-Oz`, keep the requested
+  LLVM and final Binaryen optimization levels and run the Emscripten
+  link driver at `-O2`. Its combined JS and Wasm dead code elimination
+  would otherwise discard the Asyncify globals used by saved modules.
 - The single-worker JS runtime reuses immutable heap boxes for a struct
   whose sole field is `any`. It compares the two inner interface words and
   preserves the outer type. The collector drops every cache entry before

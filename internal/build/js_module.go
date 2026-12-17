@@ -50,8 +50,10 @@ func BuildJSModule(dir, name string, source, host []byte) ([]byte, error) {
 		if globals[jsModuleNoCallers] {
 			conf.Tags = "llgo.dylink,llgo.wasm.nocallers"
 		}
-		if !globals["llvm_gc_root_chain"] || !globals["__stack_pointer"] || !globals["__asyncify_state"] {
-			return nil, errors.New("llgo: expected a host built with llgo.dylink")
+		for _, name := range []string{"llvm_gc_root_chain", "__stack_pointer", "__asyncify_state", "__asyncify_data"} {
+			if !globals[name] {
+				return nil, fmt.Errorf("llgo: expected a host built with llgo.dylink (missing %s)", name)
+			}
 		}
 	}
 	ir := filepath.Join(temp, "script.ll")

@@ -769,7 +769,7 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 	export.LDFLAGS = append(export.LDFLAGS, goJSLoaderLinkFlags(conf, &export)...)
 	if jsModuleHost(conf) {
 		export.CCFLAGS = append(slices.Clone(export.CCFLAGS), jsModuleSjLj)
-		export.LDFLAGS = append(export.LDFLAGS, jsModuleHostFlags()...)
+		export.LDFLAGS = jsModuleHostFlags(export.LDFLAGS)
 		if !wasmCallerFrames(conf) {
 			export.LDFLAGS = append(export.LDFLAGS, "-Wl,--export="+jsModuleNoCallers)
 		}

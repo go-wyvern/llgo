@@ -19,16 +19,28 @@ const jsModuleSjLj = "-sSUPPORT_LONGJMP=wasm"
 // Unlike a second executable, a dynamically linked package imports the host
 // stack, shadow stack and Asyncify state. Keep those symbols visible through
 // the final Emscripten link even when the host has no direct callers.
-func jsModuleHostFlags() []string {
-	return []string{
+func jsModuleHostFlags(base []string) []string {
+	// At -O3/-Os/-Oz emcc runs JS+Wasm meta-DCE, which cannot see the
+	// Asyncify globals added by Binaryen after emcc collected the exports.
+	// Limit just the JS link driver and pass the requested optimization to
+	// Binaryen directly. Preserve the compiler and wasm-ld LTO levels.
+	flags := slices.Clone(base)
+	level := "-O2"
+	for i, flag := range flags {
+		switch flag {
+		case "-O3", "-Os", "-Oz":
+			flags[i], level = "-O2", flag
+		}
+	}
+	return append(flags,
 		jsModuleSjLj,
 		// The loader needs stable host names even under emcc -O2/-O3.
 		"-lexports.js",
 		"-Wl,--export=__wasm_setjmp,--export=__wasm_setjmp_test,--export=__wasm_longjmp,--export=__c_longjmp",
 		"-Wl,--export-table,--export=__stack_pointer,--export=llvm_gc_root_chain,--export=llvm_gc_root_sjlj_replaying",
-		"-sBINARYEN_EXTRA_PASSES=--pass-arg=asyncify-export-globals,-O2",
+		"-sBINARYEN_EXTRA_PASSES=--pass-arg=asyncify-export-globals,"+level,
 		"-Wno-js-compiler",
-	}
+	)
 }
 
 // A script compiled against this host can omit logical frames as well.

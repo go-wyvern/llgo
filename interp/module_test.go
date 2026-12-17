@@ -42,7 +42,7 @@ func testDynamicModule(t *testing.T, release bool) {
 	conf.OptLevel = optlevel.O1
 	if release {
 		conf.Tags += ",llgo.wasm.nocallers"
-		conf.OptLevel = optlevel.O2
+		conf.OptLevel = optlevel.O3
 	}
 	conf.OutFile = filepath.Join(dir, "host.wasm")
 	if _, err = build.Build(build.Invocation{Dir: root, Args: []string{"./interp/testdata/dynamic/host"}, Config: conf}); err != nil {
