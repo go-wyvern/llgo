@@ -835,9 +835,12 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 	}
 	emitDebugInfo := shouldEmitDebugInfo(conf, &export)
 	emitCodeView := shouldEmitCodeView(conf, &export)
+	shadowStack := wasmCallerFrames(conf)
 	frontendOptions := cl.Options{
-		PGO:                      conf.PGO,
-		DisableInlineBodyImports: conf.ltoMode() == lto.Full,
+		PGO: conf.PGO,
+		// The wasm frontend normally disables cross-package body imports
+		// when it emits logical frames. Keep that policy when tracing is off.
+		DisableInlineBodyImports: conf.ltoMode() == lto.Full || (conf.Goarch == "wasm" && !shadowStack),
 		Debug:                    emitDebugInfo,
 		DebugSymbols:             emitDebugInfo,
 		Trace:                    IsTraceEnabled(),
@@ -846,7 +849,7 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 		// named -target.
 		ExportRename: conf.Target != "" || export.WasmProfile != crosscompile.WasmProfileNone,
 		// Wasm has no inspectable native return addresses for runtime callers.
-		ShadowStack:            conf.Goarch == "wasm",
+		ShadowStack:            shadowStack,
 		DebuggerFrames:         conf.Goarch == "wasm" && slices.Contains(splitSourcePatchBuildTags(conf.Tags), "llgo.wasm.debugger"),
 		CompactCallerLocations: conf.Goarch == "wasm" && conf.PCLNMode == PCLNExternal && !slices.Contains(splitSourcePatchBuildTags(conf.Tags), "llgo.wasm.debugger"),
 	}

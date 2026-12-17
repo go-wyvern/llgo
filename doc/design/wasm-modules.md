@@ -112,3 +112,11 @@ object, an interface type cache or reflect metadata can still keep the
 module's data allocation alive. Do not depend on unloading reclaiming all
 bytes. The compiler still runs on the development machine. No LLVM tools
 or source files are required for browser playback.
+
+For a release host where diagnostics can be traded for throughput, add
+`llgo.wasm.nocallers` to the build tags with `-pclntab=none`. LLGo skips
+logical caller-frame instrumentation in this build. Host calls to
+`runtime.Caller`, `runtime.Callers` and stack traces may be incomplete.
+This does not disable GC roots, safepoints, panic/recover or frame tracking
+in a separately compiled script. Debugger builds keep logical frames. Omit
+this tag when diagnosing an error.

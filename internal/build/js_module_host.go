@@ -28,3 +28,15 @@ func jsModuleHostFlags() []string {
 		"-Wno-js-compiler",
 	}
 }
+
+// Keep logical caller locations separate from GC roots. Only opt out when
+// the caller explicitly selects a build with neither line tables nor stack
+// traces. Debugger builds always retain these frames.
+func wasmCallerFrames(c *Config) bool {
+	if c.Goarch != "wasm" {
+		return false
+	}
+	tags := splitSourcePatchBuildTags(c.Tags)
+	return c.PCLNMode != PCLNNone || !slices.Contains(tags, "llgo.wasm.nocallers") ||
+		slices.Contains(tags, "llgo.wasm.debugger")
+}

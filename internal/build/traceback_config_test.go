@@ -24,15 +24,20 @@ func Caller() (uintptr, string, int, bool) { return runtime.Caller(0) }
 		t.Fatal(err)
 	}
 	for _, target := range []struct {
-		goos, goarch string
-		shadowStack  bool
+		goos, goarch, tags string
+		shadowStack        bool
 	}{
-		{runtime.GOOS, runtime.GOARCH, false},
-		{"js", "wasm", true},
+		{runtime.GOOS, runtime.GOARCH, "", false},
+		{"js", "wasm", "", true},
+		{"js", "wasm", "llgo.wasm.nocallers", false},
 	} {
 		t.Run(target.goos+"/"+target.goarch, func(t *testing.T) {
 			conf := NewDefaultConf(ModeGen)
 			conf.Goos, conf.Goarch = target.goos, target.goarch
+			if target.tags != "" {
+				conf.Tags = target.tags
+				conf.PCLNMode, conf.PCLNModeSet = PCLNNone, true
+			}
 			pkgs, err := Build(Invocation{Args: []string{"."}, Config: conf, Dir: dir})
 			if err != nil {
 				t.Fatal(err)
