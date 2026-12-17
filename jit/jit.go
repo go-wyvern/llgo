@@ -30,6 +30,13 @@ type Context struct {
 	// its full value. Requires an executable image built with exit reporting.
 	// Other failures, including panics, still return a runner error.
 	ReportExit bool
+
+	// Packages provides additional Go files by import path and filename.
+	Packages map[string]map[string][]byte
+	// ServeHost handles guest requests over a private pair of pipes. The guest
+	// writes to LLGO_JIT_HOST_FD and reads from the following descriptor.
+	// Returning an error terminates the guest. ServeHost must honor ctx.
+	ServeHost func(context.Context, io.Reader, io.Writer) error
 }
 
 func NewContext() *Context {
@@ -81,7 +88,7 @@ func (c *Context) buildFile(name string, source []byte, path string, kind jit.Im
 func (c *Context) buildImage(name string, source []byte, w io.Writer, kind jit.ImageKind) error {
 	compiler.Lock()
 	defer compiler.Unlock()
-	opts := build.JITImageOptions{Kind: kind, ReportExit: c.ReportExit}
+	opts := build.JITImageOptions{Kind: kind, ReportExit: c.ReportExit, Packages: c.Packages}
 	return build.BuildJITImage(c.Dir, name, source, w, opts)
 }
 
@@ -182,16 +189,16 @@ func (p *Program) RunAs(ctx context.Context, name string, args ...string) (int, 
 	// A descendant may inherit the output pipes even after the runner
 	// exits. Bound the time Close and Shutdown can wait for those pipes.
 	cmd.WaitDelay = 2 * time.Second
-	code, err := runCommand(cmd, c.ReportExit)
+	code, err := c.runCommand(ctx, cmd)
 	if err != nil && ctx.Err() != nil {
 		return -1, ctx.Err()
 	}
 	return code, err
 }
 
-func runCommand(cmd *exec.Cmd, reportExit bool) (int, error) {
+func (c *Context) runCommand(ctx context.Context, cmd *exec.Cmd) (int, error) {
 	var status *os.File
-	if reportExit {
+	if c.ReportExit {
 		f, err := os.CreateTemp("", "llgo-exit-*")
 		if err != nil {
 			return -1, err
@@ -205,7 +212,12 @@ func runCommand(cmd *exec.Cmd, reportExit bool) (int, error) {
 		cmd.Env = append(cmd.Environ(), "LLGO_JIT_EXIT_FD=3")
 		status = f
 	}
-	err := cmd.Run()
+	var err error
+	if c.ServeHost != nil {
+		err = c.runWithHost(ctx, cmd)
+	} else {
+		err = cmd.Run()
+	}
 	code := cmd.ProcessState.ExitCode()
 	if status != nil && code >= 0 {
 		// Only os.Exit writes a status. A panic may also terminate with code 2.

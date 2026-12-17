@@ -41,6 +41,7 @@ type Context struct {
 	Stdin          *os.File
 	Stdout, Stderr io.Writer
 	RunContext     context.Context
+	hosts          hostPackages
 }
 
 // NewContext creates a context with the process's standard streams.

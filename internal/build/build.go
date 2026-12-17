@@ -639,6 +639,9 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 	if err != nil {
 		return nil, err
 	}
+	if conf.jit != nil && conf.jit.workFile != "" {
+		environ = withEnv(environ, "GOWORK="+conf.jit.workFile, "GO111MODULE=on")
+	}
 	if err := conf.loadPGOProfile(dir); err != nil {
 		return nil, err
 	}
