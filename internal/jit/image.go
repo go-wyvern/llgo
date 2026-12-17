@@ -17,6 +17,15 @@ import (
 // byte lengths are little-endian uint32. The checksum covers the entire payload.
 const magic = "LLGOIR01"
 
+// ImageKind determines whether runtime initialization also invokes main.main.
+// Values are part of the v1 on-disk format and must match runner/image.h.
+type ImageKind uint32
+
+const (
+	Executable ImageKind = 0
+	Library    ImageKind = 1
+)
+
 type imageWriter struct {
 	w   io.Writer
 	err error
@@ -60,8 +69,8 @@ func (i *imageWriter) archive(path string) error {
 
 // WriteImage captures the native inputs before their owning build returns.
 // A failed rebuild must leave an existing release intact.
-func (p Program) WriteImage(path string, spx bool) error {
-	return writeFile(path, func(w io.Writer) error { return p.writeImage(w, spx) })
+func (p Program) WriteImage(path string, kind ImageKind) error {
+	return writeFile(path, func(w io.Writer) error { return p.writeImage(w, kind) })
 }
 
 // CopyImage saves a previously built image without changing a running mapping.
@@ -97,7 +106,7 @@ func writeFile(path string, write func(io.Writer) error) error {
 	return os.Rename(f.Name(), path)
 }
 
-func (p Program) writeImage(w io.Writer, spx bool) error {
+func (p Program) writeImage(w io.Writer, kind ImageKind) error {
 	hash := sha256.New()
 	i := imageWriter{w: io.MultiWriter(w, hash)}
 	if _, err := io.WriteString(i.w, magic); err != nil {
@@ -105,11 +114,13 @@ func (p Program) writeImage(w io.Writer, spx bool) error {
 	}
 	i.bytes([]byte(runtime.GOOS + "/" + runtime.GOARCH))
 	i.count(23)
-	if spx {
-		i.count(1)
-	} else {
-		i.count(0)
+	if kind != Executable && kind != Library {
+		return errors.New("invalid JIT image kind")
 	}
+	if kind == Library && p.GCInit == "" {
+		return errors.New("library image requires a GC initializer")
+	}
+	i.count(int64(kind))
 	i.bytes([]byte(p.GCInit))
 	i.bytes(p.Entry)
 	i.bytes(p.Main)

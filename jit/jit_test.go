@@ -63,6 +63,21 @@ func Frame(f func(*Sprite)) int {
 	}
 	var out bytes.Buffer
 	c.Stdout, c.Stderr = &out, &out
+	t.Run("library", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "library.llgo")
+		if err := c.BuildLibrary("library.go", []byte(`package main
+//export add
+func add(x,y int32) int32 { return x+y }
+func main() {panic("library called main")}
+`), path); err != nil {
+			t.Fatal(err)
+		}
+		// Never run a library under the standalone startup contract.
+		cmd := exec.CommandContext(t.Context(), c.Runner, "--image", path, "--", "library")
+		if log, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(log, []byte("incompatible LLGo image")) {
+			t.Fatalf("library in executable runner: %v: %s", err, log)
+		}
+	})
 	program, err := c.Build("main.go", []byte(`package main
 import ("os"; "example.org/game/host")
 func main() {

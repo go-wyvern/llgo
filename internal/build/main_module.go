@@ -201,9 +201,9 @@ func genMainModule(ctx *context, rtPkgPath string, pkg *packages.Package, cfg *g
 	}
 
 	mainInit := declareNoArgFunc(mainPkg, pkgPath+".init")
-	// The SPX extension invokes main.main from Godot's scene initializer.
+	// A library initializes packages, then lets its host call exported functions.
 	var mainMain llssa.Function
-	if ctx.buildConf.jit == nil || !ctx.buildConf.jit.spx {
+	if !ctx.buildConf.jit.isLibrary() {
 		mainMain = declareNoArgFunc(mainPkg, pkgPath+".main")
 	}
 	packageInits := make([]llssa.Function, len(cfg.packageInits))

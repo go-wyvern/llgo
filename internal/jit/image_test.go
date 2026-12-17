@@ -15,8 +15,8 @@ import (
 
 func testImage(t *testing.T, runner string, p Program) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "game image.llgo")
-	if err := p.WriteImage(path, false); err != nil {
+	path := filepath.Join(t.TempDir(), "program image.llgo")
+	if err := p.WriteImage(path, Executable); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -30,7 +30,7 @@ func testImage(t *testing.T, runner string, p Program) {
 	if err := os.Remove(p.Archives[0]); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.WriteImage(path, false); err == nil {
+	if err := p.WriteImage(path, Executable); err == nil {
 		t.Fatal("packed a missing archive")
 	}
 	run := func(t *testing.T, want int, diagnostic string) {
@@ -70,29 +70,19 @@ func checksum(data []byte) []byte {
 	return append(payload, sum[:]...)
 }
 
-// Exercise both callback directions without installing SPX or Godot. The host
-// calls the registered guest function after gdspx_init has returned.
-func TestSPXExtension(t *testing.T) {
+// Exercise a host-defined export and a callback that survives the call.
+func TestLibrary(t *testing.T) {
 	dir := t.TempDir()
-	lib := filepath.Join(dir, "gdspx.dylib")
-	tool(t, "", "sh", "runner/build.sh", "--spx", lib)
 	client := filepath.Join(dir, "host")
-	tool(t, `
-#include <dlfcn.h>
-#include <stdint.h>
-#include <stdio.h>
-static int called;
-static void resolver(void *lib) { called = lib == &called; }
-int main(int argc, char **argv) {
-  void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-  if (!lib) { puts(dlerror()); return 1; }
-  uint8_t (*init)(uintptr_t, void *, void *) = dlsym(lib, "gdspx_init");
-  int (*callback)(int) = 0;
-  if (!init || !init((uintptr_t)resolver, &called, &callback)) return 2;
-  if (!called || !callback || callback(40) != 42) return 3;
-  return 0;
-}`, "clang", "-x", "c", "-", "-o", client)
-	image := filepath.Join(dir, "game.llgo")
+	tool(t, "", "sh", "runner/build.sh", client, "testdata/host.cpp")
+	config := os.Getenv("LLVM_CONFIG")
+	if config == "" {
+		config = "llvm-config"
+	}
+	bin := strings.TrimSpace(string(tool(t, "", config, "--bindir")))
+	rt := strings.TrimSpace(string(tool(t, "", filepath.Join(bin, "clang"), "--print-file-name=liborc_rt_osx.a")))
+	tool(t, "", "cp", rt, dir)
+	image := filepath.Join(dir, "library.llgo")
 	p := Program{GCInit: "prepare_gc", Entry: []byte(`
 @ready = global i32 0
 define void @prepare_gc() { ret void }
@@ -101,35 +91,42 @@ define i32 @main(i32, ptr) {
   store i32 2, ptr @ready
   ret i32 0
 }
-declare i32 @frame(i32)
-define i8 @gdspx_init(i64 %resolver, ptr %lib, ptr %config) {
-  %fn = inttoptr i64 %resolver to ptr
-  call void %fn(ptr %lib)
-  store ptr @frame, ptr %config
-  ret i8 1
+declare i32 @add(i32)
+define void @register_callback(ptr %notify, ptr %out) {
+ call void %notify()
+ store ptr @add, ptr %out
+ ret void
 }`), Main: []byte(`
 @ready = external global i32
-define i32 @frame(i32 %n) {
+define i32 @add(i32 %n) {
   %value = load i32, ptr @ready
   %result = add i32 %value, %n
   ret i32 %result
 }`)}
-	if err := p.WriteImage(image, true); err != nil {
+	if err := p.WriteImage(image, Library); err != nil {
 		t.Fatal(err)
 	}
-	tool(t, "", client, lib)
-	for _, spx := range []bool{false, true} {
-		p.Entry = []byte("define i32 @main(i32, ptr) { ret i32 0 }")
-		if err := p.WriteImage(image, spx); err != nil {
+	tool(t, "", client, image)
+	for _, kind := range []ImageKind{Executable, Library} {
+		p.Entry = []byte("define i32 @main(i32, ptr) { ret i32 0 }\ndefine i32 @register_callback() { ret i32 1 }")
+		if err := p.WriteImage(image, kind); err != nil {
 			t.Fatal(err)
 		}
 		want := "incompatible LLGo image"
-		if spx {
-			want = "incompatible gdspx_init"
+		if kind == Library {
+			want = "invalid register_callback export"
 		}
-		cmd := exec.CommandContext(t.Context(), client, lib)
+		cmd := exec.CommandContext(t.Context(), client, image)
 		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), want) {
 			t.Fatalf("expected %q, got %v\n%s", want, err, out)
+		}
+	}
+}
+
+func TestInvalidImageKind(t *testing.T) {
+	for _, kind := range []ImageKind{Library, ImageKind(2)} {
+		if err := (Program{}).WriteImage(filepath.Join(t.TempDir(), "bad.llgo"), kind); err == nil {
+			t.Errorf("accepted kind %d without a GC initializer", kind)
 		}
 	}
 }
