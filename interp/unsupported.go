@@ -2,9 +2,7 @@
 
 package interp
 
-// Loading source is portable. Keep native LLVM and process management
-// out of builds that cannot run the native executor.
+// The native runner is available only on Darwin/arm64 with cgo.
 func (c *Context) compile(*Package) (program, error) { return nil, ErrUnsupported }
 
 func (c *Context) compileIR(*Package) ([]byte, error) { return nil, ErrUnsupported }
-func (c *Context) runIR([]byte) (int, error)          { return 2, ErrUnsupported }

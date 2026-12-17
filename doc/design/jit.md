@@ -235,15 +235,14 @@ func main() { fmt.Println(os.Args[0], os.Args[1]) }
   runner and permits another run. `Close` stops the runner and disposes of
   the image. `UnsafeRelease` discards the cleanup error. For a single run,
   use `ctx.RunFile("main.go", source, args)` to manage cleanup automatically.
-- XGo translation and browser execution remain separate work. On JS/Wasm
-  the portable frontend can load source and register packages without
-  native LLVM dependencies. `NewInterp`, `CompileIR` and `RunIR`
-  return errors matching `interp.ErrUnsupported` on that target.
+- On JS/Wasm the portable frontend can load source and register packages
+  without native LLVM dependencies. `NewInterp` and `CompileIR` return
+  errors matching `interp.ErrUnsupported`. See stage 3.7.4 for `RunIR`.
 
 ### Compile once and run a saved image
 
 `CompileIR(filename string, source []byte) ([]byte, error)` accepts one Go
-main file and returns the executable image described in stage 3.5. It runs
+main file and by default returns the native image from stage 3.5. It runs
 neither package initializers nor main. The caller owns the bytes and can
 pass them straight to `RunIR` or store them as a binary `.llgo` file.
 
@@ -363,10 +362,94 @@ Only use trusted scripts and hosts.
   to return, for example by capturing `Context.RunContext` in a closure.
 - Every host call incurs a process round trip. Keep hot loops, shared
   objects and long-lived event handlers in guest code, or batch work in a
-  single host call. Browser execution needs a separate backend.
+  single host call.
 
 See [the native integration tests](../../interp/host_native_test.go) for
 saved-image rebinding, nested callbacks, shutdown and concurrent callers.
+
+## Stage 3.7.4 browser images
+
+A Go host compiled for `js/wasm` can execute a trusted release image with
+`ctx.RunIR(ir)`. The page supplies the bytes. No compiler, Go module,
+temporary files, native runner, pipes or shared memory are needed at run
+time. The browser creates a fresh WebAssembly instance on each call.
+
+### Build once on a development machine
+
+Use a cgo build of the embedding program with LLGo, LLVM and the normal
+LLGo GoJS toolchain (Emscripten and the LLGo version of Binaryen) installed.
+Set `LLGO_ROOT` to the checkout. Keep the target selection on the context.
+The build program itself runs on the development machine.
+
+```go
+func counter(add func(int) int) interp.HostPackage {
+    return interp.HostPackage{
+        Path: "example.org/counter", Name: "counter",
+        Funcs: map[string]any{"Add": add},
+    }
+}
+
+func build(source []byte) error {
+    ctx := interp.NewContext()
+    ctx.Target = interp.TargetJSWasm
+    // Only the signature is needed to generate the guest adapter.
+    if err := ctx.RegisterPackage(counter(func(int) int { return 0 })); err != nil {
+        return err
+    }
+    ir, err := ctx.CompileIR("main.go", source)
+    if err != nil {
+        return err
+    }
+    return os.WriteFile("game.llgo", ir, 0644)
+}
+```
+
+For example, the script can call `counter.Add(41)` after importing
+`"example.org/counter"`. Set `ctx.Dir` to resolve any local dependencies.
+LLGo compiles the script and registered guest source for GoJS (J32).
+
+### Replay in a Wasm host
+
+```go
+func run(ir []byte) (int, error) {
+    ctx := interp.NewContext()
+    if err := ctx.RegisterPackage(counter(func(n int) int { return n + 1 })); err != nil {
+        return -1, err
+    }
+    return ctx.RunIR(ir)
+}
+```
+
+Load the image from an embedded byte slice or copy a JavaScript
+`Uint8Array` with `js.CopyBytesToGo`. Start the outer Wasm host with
+its own loader as usual. If launching from a `js.FuncOf` handler, start
+`run` in a goroutine and return control to the event loop. Module startup
+is asynchronous. The registered host functions and callbacks themselves
+are synchronous and must avoid waiting for asynchronous JavaScript events.
+
+The [browser test](../../interp/browser_test.go) builds both sides with
+LLGo and runs the [host](../../interp/testdata/webhost/main.go) in Node.
+With the toolchain on PATH, run `go test ./interp -run '^TestBrowserIR$' -count=1`.
+
+### Compatibility and trust
+
+- The target determines the image format. The default native `LLGOIR01`
+  image contains native archives and LLVM bitcode. Rebuild from source
+  with `TargetJSWasm` to produce a browser `LLGOWM01` image. It contains
+  a Wasm module, its matching JavaScript factory and a SHA-256 checksum.
+  The browser still compiles and instantiates WebAssembly at load time.
+- Only load images you trust as page code. The checksum detects corruption
+  and provides no authentication. The [launcher](../../interp/run.js)
+  uses the JavaScript `Function` constructor and WebAssembly compilation.
+  A content security policy that blocks either operation prevents replay.
+- Each instance has its own host bindings. Calls and nested callbacks
+  exchange copied values through synchronous JavaScript functions and
+  `Uint8Array` buffers. The value and lifetime restrictions from 3.7.3 apply.
+  New contexts can bind different implementations to the same image.
+- `RunContext` can cancel startup or a suspended guest. Synchronous CPU-bound
+  Wasm can block the event loop until it yields. The host should provide its
+  own isolation for long-running code. Browser replay does not implement
+  in-browser source compilation, retained callbacks or shared Go pointers.
 
 ## Execution model
 

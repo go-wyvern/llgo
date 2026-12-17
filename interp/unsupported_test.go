@@ -4,6 +4,7 @@ package interp_test
 
 import (
 	"errors"
+	"runtime"
 	"testing"
 
 	"github.com/xgo-dev/llgo/interp"
@@ -23,7 +24,12 @@ func TestPortableLoad(t *testing.T) {
 			t.Fatalf("CompileIR: %d bytes, %v", len(ir), err)
 		}
 	}
-	if _, err := ctx.RunIR([]byte("image")); !errors.Is(err, interp.ErrUnsupported) {
+	_, err := ctx.RunIR([]byte("image"))
+	if runtime.GOOS == "js" && runtime.GOARCH == "wasm" {
+		if err == nil || errors.Is(err, interp.ErrUnsupported) {
+			t.Fatalf("invalid browser image: %v", err)
+		}
+	} else if !errors.Is(err, interp.ErrUnsupported) {
 		t.Fatalf("RunIR: %v", err)
 	}
 }
