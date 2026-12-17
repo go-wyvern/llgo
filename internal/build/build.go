@@ -4819,7 +4819,7 @@ func registerSSAPkgs(ctx *context, initial []*packages.Package, verbose bool) ([
 		// Keep command-line diagnostics on stderr.
 		var diagnostics strings.Builder
 		var dst io.Writer = os.Stderr
-		if run := ctx.buildConf.jit; run != nil && run.image != "" {
+		if run := ctx.buildConf.jit; run != nil && run.image != nil {
 			dst = &diagnostics
 		}
 		for _, errPkg := range errs {

@@ -237,8 +237,47 @@ func main() { fmt.Println(os.Args[0], os.Args[1]) }
   use `ctx.RunFile("main.go", source, args)` to manage cleanup automatically.
 - Native host package registration, XGo translation and browser execution
   remain separate work. On JS/Wasm the portable frontend accepts source
-  and `NewInterp` returns an error matching `interp.ErrUnsupported`. The
-  portable build has no native LLVM dependencies.
+  and has no native LLVM dependencies. `NewInterp`, `CompileIR` and `RunIR`
+  return errors matching `interp.ErrUnsupported` on that target.
+
+### Compile once and run a saved image
+
+`CompileIR(filename string, source []byte) ([]byte, error)` accepts one Go
+main file and returns the executable image described in stage 3.5. It runs
+neither package initializers nor main. The caller owns the bytes and can
+pass them straight to `RunIR` or store them as a binary `.llgo` file.
+
+```go
+func build(dir string, source []byte) error {
+    ctx := interp.NewContext()
+    ctx.Dir = dir
+    ir, err := ctx.CompileIR("main.go", source)
+    if err != nil {
+        return err
+    }
+    return os.WriteFile("game.llgo", ir, 0644)
+}
+
+// This can run in a different process without the source or Go module.
+func run() (int, error) {
+    ir, err := os.ReadFile("game.llgo")
+    if err != nil {
+        return -1, err
+    }
+    return interp.NewContext().RunIR(ir)
+}
+```
+
+`RunIR(ir []byte) (int, error)` starts a fresh guest on every call with
+`os.Args` set to `[]string{"main.go"}`. It honors the context's working
+directory, streams, runner and cancellation, with the same exit handling
+as `RunInterp`. Use the instance API above for custom arguments.
+
+Only run trusted images. The native backend stages the bytes in a private
+temporary file for the runner to map and removes it after the run. It needs
+a compatible Darwin/arm64 runner and its LLVM 23 and GC libraries. Replay
+skips the Go frontend and dependency builds. ORC still compiles and links
+the embedded bitcode on startup.
 
 ## Execution model
 

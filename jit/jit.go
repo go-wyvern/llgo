@@ -4,6 +4,7 @@
 package jit
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -57,10 +58,7 @@ func (c *Context) Build(name string, source []byte) (*Program, error) {
 		return nil, err
 	}
 	path := filepath.Join(dir, "program.llgo")
-	compiler.Lock()
-	defer compiler.Unlock()
-	opts := build.JITImageOptions{Kind: jit.Executable, ReportExit: c.ReportExit}
-	if err := build.BuildJITImage(c.Dir, name, source, path, opts); err != nil {
+	if err := c.buildFile(name, source, path, jit.Executable); err != nil {
 		os.RemoveAll(dir)
 		return nil, err
 	}
@@ -71,9 +69,51 @@ func (c *Context) Build(name string, source []byte) (*Program, error) {
 // Loading initializes the runtime and packages, leaving calls to exported
 // functions to the host. The command-line runner rejects library images.
 func (c *Context) BuildLibrary(name string, source []byte, output string) error {
+	return c.buildFile(name, source, output, jit.Library)
+}
+
+func (c *Context) buildFile(name string, source []byte, path string, kind jit.ImageKind) error {
+	return jit.WriteImageFile(path, func(w io.Writer) error {
+		return c.buildImage(name, source, w, kind)
+	})
+}
+
+func (c *Context) buildImage(name string, source []byte, w io.Writer, kind jit.ImageKind) error {
 	compiler.Lock()
 	defer compiler.Unlock()
-	return build.BuildJITImage(c.Dir, name, source, output, build.JITImageOptions{Kind: jit.Library})
+	opts := build.JITImageOptions{Kind: kind, ReportExit: c.ReportExit}
+	return build.BuildJITImage(c.Dir, name, source, w, opts)
+}
+
+// CompileIR builds an executable image in memory in the same format as Program.Save.
+func (c *Context) CompileIR(name string, source []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := c.buildImage(name, source, &buf, jit.Executable); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// RunIR executes a trusted image with name as argv[0]. The runner maps a
+// private copy of the image by path, leaving stdin available to the guest.
+func (c *Context) RunIR(ctx context.Context, ir []byte, name string, args ...string) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return -1, err
+	}
+	f, err := os.CreateTemp("", "llgo-ir-*.llgo")
+	if err != nil {
+		return -1, err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(ir)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return -1, err
+	}
+	p := &Program{config: *c, path: f.Name()}
+	return p.RunAs(ctx, name, args...)
 }
 
 // Load refers to an existing image. The native runner checks the complete

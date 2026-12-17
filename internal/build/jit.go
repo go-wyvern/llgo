@@ -18,7 +18,7 @@ import (
 )
 
 type jitRun struct {
-	image          string
+	image          io.Writer
 	kind           jit.ImageKind
 	ctx            stdcontext.Context
 	runner         string
@@ -48,9 +48,9 @@ type JITImageOptions struct {
 
 // BuildJITImage compiles an in-memory Go main file in its module context.
 // Use a private source file outside the importing module to avoid shadowing it.
-func BuildJITImage(dir, name string, source []byte, output string, opts JITImageOptions) error {
-	if output == "" || filepath.Base(name) != name || filepath.Ext(name) != ".go" {
-		return errors.New("llgo: expected a Go filename and image path")
+func BuildJITImage(dir, name string, source []byte, output io.Writer, opts JITImageOptions) error {
+	if output == nil || filepath.Base(name) != name || filepath.Ext(name) != ".go" {
+		return errors.New("llgo: expected a Go filename and image writer")
 	}
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -127,8 +127,8 @@ func runJITProgram(ctx *context, pkg *packages.Package, allPkgs []Package) error
 		program.GCInit = llssa.PkgRuntime + ".InitGC"
 	}
 	run := ctx.buildConf.jit
-	if run.image != "" {
-		return program.WriteImage(run.image, run.kind)
+	if run.image != nil {
+		return program.WriteImageTo(run.image, run.kind)
 	}
 	cmd := program.Command(run.ctx, run.runner, pkg.PkgPath)
 	ctx.commands.configure(cmd)

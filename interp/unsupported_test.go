@@ -19,5 +19,11 @@ func TestPortableLoad(t *testing.T) {
 		if _, err = ctx.NewInterp(pkg); !errors.Is(err, interp.ErrUnsupported) {
 			t.Fatalf("unsupported backend: %v", err)
 		}
+		if ir, err := ctx.CompileIR("main.go", []byte(source)); ir != nil || !errors.Is(err, interp.ErrUnsupported) {
+			t.Fatalf("CompileIR: %d bytes, %v", len(ir), err)
+		}
+	}
+	if _, err := ctx.RunIR([]byte("image")); !errors.Is(err, interp.ErrUnsupported) {
+		t.Fatalf("RunIR: %v", err)
 	}
 }

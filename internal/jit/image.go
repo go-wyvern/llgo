@@ -70,7 +70,7 @@ func (i *imageWriter) archive(path string) error {
 // WriteImage captures the native inputs before their owning build returns.
 // A failed rebuild must leave an existing release intact.
 func (p Program) WriteImage(path string, kind ImageKind) error {
-	return writeFile(path, func(w io.Writer) error { return p.writeImage(w, kind) })
+	return WriteImageFile(path, func(w io.Writer) error { return p.WriteImageTo(w, kind) })
 }
 
 // CopyImage saves a previously built image without changing a running mapping.
@@ -80,13 +80,17 @@ func CopyImage(dst, src string) error {
 		return err
 	}
 	defer f.Close()
-	return writeFile(dst, func(w io.Writer) error {
+	return WriteImageFile(dst, func(w io.Writer) error {
 		_, err := io.Copy(w, f)
 		return err
 	})
 }
 
-func writeFile(path string, write func(io.Writer) error) error {
+// WriteImageFile atomically replaces path only after the image is complete.
+func WriteImageFile(path string, write func(io.Writer) error) error {
+	if path == "" {
+		return errors.New("llgo: missing image path")
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".llgo-ir-*")
 	if err != nil {
 		return err
@@ -106,7 +110,8 @@ func writeFile(path string, write func(io.Writer) error) error {
 	return os.Rename(f.Name(), path)
 }
 
-func (p Program) writeImage(w io.Writer, kind ImageKind) error {
+// WriteImageTo encodes the image, including the contents of its archives.
+func (p Program) WriteImageTo(w io.Writer, kind ImageKind) error {
 	hash := sha256.New()
 	i := imageWriter{w: io.MultiWriter(w, hash)}
 	if _, err := io.WriteString(i.w, magic); err != nil {

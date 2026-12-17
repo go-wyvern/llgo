@@ -1,6 +1,7 @@
 // Package interp loads trusted single-file Go programs and runs them using
-// LLGo. It provides the LoadFile, NewInterp and RunInterp lifecycle. Native
-// guests run in a separate process with the permissions of the caller.
+// LLGo. Use CompileIR and RunIR for reusable images or LoadFile, NewInterp
+// and RunInterp to manage an instance. Native guests run in a separate
+// process with the permissions of the caller.
 package interp
 
 import (
@@ -33,7 +34,7 @@ var ErrUnsupported = errors.New("interp: execution is unavailable on this target
 
 // Context configures new interpreters. Dir is the module and working directory.
 // Runner selects the native llgo-jit executable. RunContext, when non-nil,
-// controls each call to RunInterp. Do not modify a Context during use.
+// controls RunInterp and RunIR. Do not modify a Context during use.
 type Context struct {
 	Mode           Mode
 	Dir, Runner    string
@@ -126,13 +127,55 @@ type Interp struct {
 	prog  program
 }
 
+func (c *Context) checkMode() error {
+	if unknown := c.Mode &^ (SupportMultipleInterp | EnableCachedReg); unknown != 0 {
+		return fmt.Errorf("interp: unsupported mode bits %#x", unknown)
+	}
+	return nil
+}
+
+func (c *Context) runContext() context.Context {
+	if c.RunContext != nil {
+		return c.RunContext
+	}
+	return context.Background()
+}
+
+// CompileIR compiles a Go main file without executing it. The returned bytes
+// form a target-specific executable image that can be saved and passed to
+// RunIR in another process. The caller owns the bytes.
+func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
+	pkg, err := c.LoadFile(filename, source)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkMode(); err != nil {
+		return nil, err
+	}
+	ir, err := c.compileIR(pkg)
+	if err != nil {
+		return nil, fmt.Errorf("interp: compile %s: %w", filename, err)
+	}
+	return ir, nil
+}
+
+// RunIR runs a trusted image from CompileIR without loading the source.
+// Each run starts fresh with os.Args set to []string{"main.go"}. RunIR
+// leaves ir unchanged. Exit and cancellation semantics match RunInterp.
+func (c *Context) RunIR(ir []byte) (int, error) {
+	if err := c.checkMode(); err != nil {
+		return 2, err
+	}
+	return c.runIR(ir)
+}
+
 // NewInterp compiles pkg without executing package initializers or main.
 func (c *Context) NewInterp(pkg *Package) (*Interp, error) {
 	if pkg == nil || pkg.filename == "" {
 		return nil, errors.New("interp: missing package")
 	}
-	if unknown := c.Mode &^ (SupportMultipleInterp | EnableCachedReg); unknown != 0 {
-		return nil, fmt.Errorf("interp: unsupported mode bits %#x", unknown)
+	if err := c.checkMode(); err != nil {
+		return nil, err
 	}
 	p, err := c.compile(pkg)
 	if err != nil {
@@ -158,10 +201,7 @@ func (c *Context) RunInterp(i *Interp, input string, args []string) (int, error)
 	if i == nil || i.owner != c || i.prog == nil {
 		return 2, errors.New("interp: expected an interpreter created by this context")
 	}
-	ctx := c.RunContext
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx := c.runContext()
 	if err := ctx.Err(); err != nil {
 		return -1, err
 	}

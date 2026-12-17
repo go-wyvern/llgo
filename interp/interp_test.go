@@ -78,6 +78,19 @@ func TestInvalidInput(t *testing.T) {
 	}
 }
 
+func TestInvalidIRInput(t *testing.T) {
+	if ir, err := NewContext().CompileIR("bad.go", []byte("package main; func main(")); ir != nil || err == nil || !strings.Contains(err.Error(), "bad.go") {
+		t.Fatalf("syntax error: %d bytes, %v", len(ir), err)
+	}
+	c := NewContext(1)
+	if ir, err := c.CompileIR("main.go", []byte("package main; func main(){}")); ir != nil || err == nil || !strings.Contains(err.Error(), "unsupported mode") {
+		t.Fatalf("CompileIR with unsupported mode: %d bytes, %v", len(ir), err)
+	}
+	if _, err := c.RunIR(nil); err == nil || !strings.Contains(err.Error(), "unsupported mode") {
+		t.Fatalf("RunIR with unsupported mode: %v", err)
+	}
+}
+
 type testProgram struct{ called, closed bool }
 
 func (p *testProgram) RunAs(context.Context, string, ...string) (int, error) {
