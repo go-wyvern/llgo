@@ -68,3 +68,28 @@ The host fixture runs GC after main returns and invokes the same captured
 closure twice. A channel, goroutine and timer force the shared scheduler to
 suspend and resume the callback. The test then unsubscribes and closes
 before repeating with fresh globals.
+
+## 3.8.5
+
+For release builds supply the matching main Wasm file in `ctx.ModuleHost`
+on the build machine. This is optional for simple scripts. The compiler
+reads the host's global exports, replaces duplicate weak type descriptors
+with imports and eliminates unused transitive metadata before codegen.
+This prevents reflect metadata for an embedded type from pulling every
+private implementation dependency into the script. Include packages that
+define public type aliases in the host's direct imports. The resulting
+module can be run with the usual `RunIR` API without source or a compiler.
+
+```go
+ctx := interp.NewContext()
+ctx.Target = interp.TargetJSModule
+ctx.ModuleHost, err = os.ReadFile("host.wasm")
+if err != nil {
+    return nil, err
+}
+return ctx.CompileIR("main.go", src)
+```
+
+The optional single-worker fiber cache now also supports matching custom
+stack sizes up to 512 KiB. At most four stack pairs are retained. Select
+the stack budget at host build time. The default is unchanged.

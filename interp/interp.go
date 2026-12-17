@@ -52,7 +52,11 @@ type Context struct {
 	Stdin          *os.File
 	Stdout, Stderr io.Writer
 	RunContext     context.Context
-	hosts          hostPackages
+	// ModuleHost optionally supplies the matching main Wasm binary during
+	// TargetJSModule compilation. Reuse its types and drop their transitive
+	// definitions before lowering the separately distributable package.
+	ModuleHost []byte
+	hosts      hostPackages
 }
 
 // NewContext creates a context with the process's standard streams.

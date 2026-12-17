@@ -25,7 +25,7 @@ var jsValues []byte
 var jsMessage []byte
 
 func (c *Context) compileJSModule(pkg *Package) ([]byte, error) {
-	return build.BuildJSModule(c.Dir, filepath.Base(pkg.filename), pkg.source)
+	return build.BuildJSModule(c.Dir, filepath.Base(pkg.filename), pkg.source, c.ModuleHost)
 }
 
 func (c *Context) compileJSIR(pkg *Package) ([]byte, error) {

@@ -8,13 +8,14 @@ import (
 	"path/filepath"
 
 	"github.com/xgo-dev/llgo/internal/optlevel"
+	"github.com/xgo-dev/llgo/internal/wasmdebug"
 	"github.com/xgo-dev/llvm"
 )
 
 // BuildJSModule emits a position-independent Wasm module for an LLGo host.
 // Only the script is linked here. Its imports, including the Go runtime,
 // must be supplied by the already initialized host.
-func BuildJSModule(dir, name string, source []byte) ([]byte, error) {
+func BuildJSModule(dir, name string, source, host []byte) ([]byte, error) {
 	if filepath.Base(name) != name || filepath.Ext(name) != ".go" {
 		return nil, errors.New("llgo: expected a Go filename")
 	}
@@ -40,8 +41,18 @@ func BuildJSModule(dir, name string, source []byte) ([]byte, error) {
 		return nil, fmt.Errorf("llgo: prepare script workspace: %w", err)
 	}
 	conf.LoaderBuildFlags = []string{"-mod=readonly"}
+	var globals map[string]bool
+	if len(host) != 0 {
+		globals, err = wasmdebug.GlobalExports(host)
+		if err != nil {
+			return nil, fmt.Errorf("llgo: inspect dynamic host: %w", err)
+		}
+		if !globals["llvm_gc_root_chain"] || !globals["__stack_pointer"] || !globals["__asyncify_state"] {
+			return nil, errors.New("llgo: expected a host built with llgo.dylink")
+		}
+	}
 	ir := filepath.Join(temp, "script.ll")
-	if err := emitJSModuleIR(Invocation{Dir: dir, Args: []string{src}, Config: conf}, ir); err != nil {
+	if err := emitJSModuleIR(Invocation{Dir: dir, Args: []string{src}, Config: conf}, ir, globals); err != nil {
 		return nil, err
 	}
 	obj, out := filepath.Join(temp, "script.o"), filepath.Join(temp, "script.wasm")
@@ -70,7 +81,7 @@ func BuildJSModule(dir, name string, source []byte) ([]byte, error) {
 			"--export=main.main", "--export=main.init", "--gc-sections", obj, "-o", raw),
 		// Asyncify must use the same state and stack while unwinding through
 		// a call into the main module, including a yielding runtime.GC.
-		exec.Command(opt, raw, "--enable-mutable-globals", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue", "--asyncify", "--pass-arg=asyncify-import-globals", "-o", out),
+		exec.Command(opt, raw, "--enable-mutable-globals", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue", "--asyncify", "--pass-arg=asyncify-import-globals", "-O2", "-o", out),
 	} {
 		if log, err := cmd.CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("llgo: %s: %w\n%s", cmd.Path, err, log)
@@ -79,7 +90,7 @@ func BuildJSModule(dir, name string, source []byte) ([]byte, error) {
 	return os.ReadFile(out)
 }
 
-func emitJSModuleIR(inv Invocation, path string) error {
+func emitJSModuleIR(inv Invocation, path string, globals map[string]bool) error {
 	scriptCompiler.Lock()
 	defer scriptCompiler.Unlock()
 	pkgs, err := Build(inv)
@@ -102,6 +113,36 @@ func emitJSModuleIR(inv Invocation, path string) error {
 		if g := mod.NamedGlobal(name); !g.IsNil() {
 			g.SetInitializer(llvm.Value{})
 			g.SetLinkage(llvm.ExternalLinkage)
+		}
+	}
+	if globals != nil {
+		// A type can reference the signatures of hundreds of host methods.
+		// Discard the redundant graph here, before it pulls in imports from
+		// packages which are private implementation details of the host.
+		for g := mod.FirstGlobal(); !g.IsNil(); g = llvm.NextGlobal(g) {
+			if g.IsDeclaration() || g.Name() == "llvm.used" || g.Name() == "llvm.compiler.used" {
+				continue
+			}
+			g.SetComdat(llvm.Comdat{})
+			g.SetVisibility(llvm.DefaultVisibility)
+			if g.Linkage() == llvm.WeakODRLinkage && globals[g.Name()] {
+				g.SetInitializer(llvm.Value{})
+				g.SetLinkage(llvm.ExternalLinkage)
+			} else {
+				g.SetLinkage(llvm.InternalLinkage)
+			}
+		}
+		for fn := mod.FirstFunction(); !fn.IsNil(); fn = llvm.NextFunction(fn) {
+			if !fn.IsDeclaration() && fn.Name() != "main.main" && fn.Name() != "main.init" {
+				fn.SetComdat(llvm.Comdat{})
+				fn.SetVisibility(llvm.DefaultVisibility)
+				fn.SetLinkage(llvm.InternalLinkage)
+			}
+		}
+		opts := llvm.NewPassBuilderOptions()
+		defer opts.Dispose()
+		if err := mod.RunPasses("globaldce", pkg.Prog.TargetMachine(), opts); err != nil {
+			return err
 		}
 	}
 	return os.WriteFile(path, []byte(mod.String()), 0600)

@@ -138,3 +138,18 @@ func TestStackCache(t *testing.T) {
 		t.Fatal("accepted empty or mismatched pair")
 	}
 }
+
+func TestStackCacheCustomSize(t *testing.T) {
+	var pool stackCache
+	pair := stackPair{unsafe.Pointer(new(byte)), unsafe.Pointer(new(byte))}
+	const size = 512 << 10
+	if !pool.put(pair, size, size) || pool.take(0) != (stackPair{}) || pool.take(size) != pair || pool.size != size {
+		t.Fatal("lost custom-sized stack or mixed sizes")
+	}
+	if pool.put(pair, 2*size, 2*size) || pool.put(pair, size, defaultStackSize) {
+		t.Fatal("accepted an oversized or mismatched pair")
+	}
+	if !pool.put(pair, defaultStackSize, defaultAsyncifyStackSize) || pool.take(0) != pair {
+		t.Fatal("did not reset the empty pool")
+	}
+}

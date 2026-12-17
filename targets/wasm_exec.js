@@ -219,9 +219,9 @@
 			}
 			this._instance = instance;
 			if (this._installDynamicModules && instance.exports.__asyncify_data) {
-                this._installDynamicModules(instance.exports);
-            }
-            this._receiveInstance(instance);
+				this._installDynamicModules(instance.exports);
+			}
+			this._receiveInstance(instance);
 			try {
 				this._module = await this._factoryPromise;
 				if (this.argv && this.argv.length > 0) {

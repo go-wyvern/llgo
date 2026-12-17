@@ -44,8 +44,8 @@ func (ctx *Context) Init(entry Entry, arg unsafe.Pointer, stackSize uintptr, all
 		pair = stacks.take(stackSize)
 	}
 	if pair.stack != nil {
-		ctx.stack, ctx.stackSize = pair.stack, defaultStackSize
-		ctx.asyncifyStack, ctx.asyncifySize = pair.asyncify, defaultAsyncifyStackSize
+		ctx.stack, ctx.stackSize = pair.stack, stacks.size
+		ctx.asyncifyStack, ctx.asyncifySize = pair.asyncify, stacks.size
 	} else {
 		var ok bool
 		ctx.stack, ctx.stackSize, ctx.asyncifyStack, ctx.asyncifySize, ok = allocStorage(stackSize, alloc, free)

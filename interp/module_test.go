@@ -39,6 +39,22 @@ func TestDynamicModule(t *testing.T) {
 	if _, err = build.Build(build.Invocation{Dir: root, Args: []string{"./interp/testdata/dynamic/host"}, Config: conf}); err != nil {
 		t.Fatal(err)
 	}
+	runDynamic(t, dir)
+	c.ModuleHost, err = os.ReadFile(conf.OutFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err = c.CompileIR("main.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "image.wasm"), image, 0600); err != nil {
+		t.Fatal(err)
+	}
+	runDynamic(t, dir)
+}
+func runDynamic(t *testing.T, dir string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "-e", `
