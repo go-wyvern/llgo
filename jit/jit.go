@@ -5,12 +5,14 @@ package jit
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/xgo-dev/llgo/internal/build"
 	"github.com/xgo-dev/llgo/internal/jit"
@@ -22,6 +24,11 @@ type Context struct {
 	Dir, Runner    string
 	Stdin          *os.File
 	Stdout, Stderr io.Writer
+
+	// ReportExit returns an explicit os.Exit(n) as (n, nil), preserving
+	// its full value. Requires an executable image built with exit reporting.
+	// Other failures, including panics, still return a runner error.
+	ReportExit bool
 }
 
 func NewContext() *Context {
@@ -52,7 +59,8 @@ func (c *Context) Build(name string, source []byte) (*Program, error) {
 	path := filepath.Join(dir, "program.llgo")
 	compiler.Lock()
 	defer compiler.Unlock()
-	if err := build.BuildJITImage(c.Dir, name, source, path, jit.Executable); err != nil {
+	opts := build.JITImageOptions{Kind: jit.Executable, ReportExit: c.ReportExit}
+	if err := build.BuildJITImage(c.Dir, name, source, path, opts); err != nil {
 		os.RemoveAll(dir)
 		return nil, err
 	}
@@ -65,7 +73,7 @@ func (c *Context) Build(name string, source []byte) (*Program, error) {
 func (c *Context) BuildLibrary(name string, source []byte, output string) error {
 	compiler.Lock()
 	defer compiler.Unlock()
-	return build.BuildJITImage(c.Dir, name, source, output, jit.Library)
+	return build.BuildJITImage(c.Dir, name, source, output, build.JITImageOptions{Kind: jit.Library})
 }
 
 // Load refers to an existing image. The native runner checks the complete
@@ -103,6 +111,11 @@ func (p *Program) Run(args ...string) (int, error) {
 
 // RunContext runs the program until it exits, ctx expires or Shutdown is called.
 func (p *Program) RunContext(ctx context.Context, args ...string) (int, error) {
+	return p.RunAs(ctx, p.name, args...)
+}
+
+// RunAs is like RunContext but uses name as argv[0], even when name is empty.
+func (p *Program) RunAs(ctx context.Context, name string, args ...string) (int, error) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -124,13 +137,47 @@ func (p *Program) RunContext(ctx context.Context, args ...string) (int, error) {
 	}()
 
 	c := p.config
-	cmd := exec.CommandContext(ctx, c.Runner, append([]string{"--image", p.path, "--", p.name}, args...)...)
+	cmd := exec.CommandContext(ctx, c.Runner, append([]string{"--image", p.path, "--", name}, args...)...)
 	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Dir, c.Stdin, c.Stdout, c.Stderr
-	err := cmd.Run()
+	// A descendant may inherit the output pipes even after the runner
+	// exits. Bound the time Close and Shutdown can wait for those pipes.
+	cmd.WaitDelay = 2 * time.Second
+	code, err := runCommand(cmd, c.ReportExit)
 	if err != nil && ctx.Err() != nil {
-		err = ctx.Err()
+		return -1, ctx.Err()
 	}
-	return cmd.ProcessState.ExitCode(), err
+	return code, err
+}
+
+func runCommand(cmd *exec.Cmd, reportExit bool) (int, error) {
+	var status *os.File
+	if reportExit {
+		f, err := os.CreateTemp("", "llgo-exit-*")
+		if err != nil {
+			return -1, err
+		}
+		defer f.Close()
+		// No reader can block on descriptors inherited by grandchildren.
+		if err := os.Remove(f.Name()); err != nil {
+			return -1, err
+		}
+		cmd.ExtraFiles = []*os.File{f}
+		cmd.Env = append(cmd.Environ(), "LLGO_JIT_EXIT_FD=3")
+		status = f
+	}
+	err := cmd.Run()
+	code := cmd.ProcessState.ExitCode()
+	if status != nil && code >= 0 {
+		// Only os.Exit writes a status. A panic may also terminate with code 2.
+		var buf [8]byte
+		if _, readErr := status.ReadAt(buf[:], 0); readErr == nil {
+			guest := int(binary.LittleEndian.Uint64(buf[:]))
+			if _, exited := err.(*exec.ExitError); guest&255 == code && (err == nil || exited) {
+				return guest, nil
+			}
+		}
+	}
+	return code, err
 }
 
 // Shutdown stops and reaps the current guest. The program can be run again.

@@ -182,6 +182,64 @@ compatible. Run the regression suite on Darwin/arm64 with LLVM 23.
 LLGO_ROOT="$PWD" go test -count=1 ./jit ./internal/jit
 ```
 
+## Stage 3.7.2 script lifecycle
+
+The [interp package](../../interp/interp.go) provides a single-file API for
+trusted Go programs. To execute a program on Darwin/arm64, build the runner
+from stage 1, set `LLGO_ROOT` to the LLGo checkout and put `llgo-jit` on PATH.
+Use a Go host with cgo enabled. Set `Context.Dir` to the module directory for
+the script's imports and working directory.
+
+```go
+package main
+
+import (
+    "fmt"
+    "log"
+
+    "github.com/xgo-dev/llgo/interp"
+)
+
+func main() {
+    ctx := interp.NewContext(interp.SupportMultipleInterp | interp.EnableCachedReg)
+    pkg, err := ctx.LoadFile("main.go", `package main
+import ("fmt"; "os")
+func main() { fmt.Println(os.Args[0], os.Args[1]) }
+`)
+    if err != nil {
+        log.Fatal(err)
+    }
+    script, err := ctx.NewInterp(pkg)
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer script.UnsafeRelease()
+    code, err := ctx.RunInterp(script, "demo", []string{"hello"})
+    fmt.Println(code, err)
+}
+```
+
+- `LoadFile` snapshots a string, byte slice, buffer, reader or file on disk.
+  It parses the file and checks for a main entry. Its result is an opaque
+  `*interp.Package`. Existing SSA transforms cannot be applied to it.
+- `NewInterp` resolves imports, checks types and builds a temporary executable
+  image using LLGo. Initializers run on `RunInterp`. A context can hold
+  several independent instances. Native runs start with fresh globals.
+  `SupportMultipleInterp` and `EnableCachedReg` are compatibility hints.
+- `RunInterp` supplies the program name and arguments to the guest. An
+  explicit `os.Exit(n)` returns `(n, nil)`. The runtime reports the signed
+  value separately so even `os.Exit(2)` is distinguishable from an unhandled
+  panic, which returns status 2 with an error. Standard output and error
+  are available on `Context`.
+- Set `Context.RunContext` to control execution. `Abort` stops the active
+  runner and permits another run. `Close` stops the runner and disposes of
+  the image. `UnsafeRelease` discards the cleanup error. For a single run,
+  use `ctx.RunFile("main.go", source, args)` to manage cleanup automatically.
+- Native host package registration, XGo translation and browser execution
+  remain separate work. On JS/Wasm the portable frontend accepts source
+  and `NewInterp` returns an error matching `interp.ErrUnsupported`. The
+  portable build has no native LLVM dependencies.
+
 ## Execution model
 
 Keep the existing frontend, Go SSA, LLVM lowering and default AOT commands.
@@ -244,6 +302,8 @@ Expose the flag only once the runtime checks pass.
      replay after moving the image and removing the source.
    - **Stage 3.7.1** lets a native host load a library image. Verify runtime
      and package initialization, entry validation and the single-load limit.
+   - **Stage 3.7.2** exposes the single-file script lifecycle. Verify
+     argument passing, rebuilds, clean shutdown, panic and exit reporting.
 4. **Expose single-file execution.** Wire `llgo run -jit file.go [args...]`
    through [run](../../cmd/internal/run/run.go) and the existing
    [process runner](../../internal/build/run.go). Verify `fmt`, `os.Args`,

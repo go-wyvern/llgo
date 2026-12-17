@@ -163,3 +163,40 @@ func main() { println("ready"); for {} }`))
 		t.Fatal(err)
 	}
 }
+
+// Echo the runner arguments without compiling or executing an image.
+func TestRunAs(t *testing.T) {
+	var out bytes.Buffer
+	c := jit.NewContext()
+	c.Runner, c.Stdout = "/bin/echo", &out
+	image, err := filepath.Abs("jit.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.Load(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	for _, name := range []string{"my script", ""} {
+		out.Reset()
+		code, err := p.RunAs(t.Context(), name, "one", "two")
+		if code != 0 || err != nil || out.String() != "--image "+image+" -- "+name+" one two\n" {
+			t.Fatalf("RunAs(%q): %d, %v, %q", name, code, err, out.String())
+		}
+	}
+	out.Reset()
+	if code, err := p.Run("again"); code != 0 || err != nil || out.String() != "--image "+image+" -- jit.go again\n" {
+		t.Fatalf("Run: %d, %v, %q", code, err, out.String())
+	}
+
+	c.Runner = filepath.Join(t.TempDir(), "missing")
+	missing, err := c.Load(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer missing.Close()
+	if code, err := missing.RunAs(t.Context(), "script"); code != -1 || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing runner: %d, %v", code, err)
+	}
+}
