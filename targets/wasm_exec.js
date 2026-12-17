@@ -218,7 +218,10 @@
 				throw new Error("Go program has already started");
 			}
 			this._instance = instance;
-			this._receiveInstance(instance);
+			if (this._installDynamicModules && instance.exports.__asyncify_data) {
+                this._installDynamicModules(instance.exports);
+            }
+            this._receiveInstance(instance);
 			try {
 				this._module = await this._factoryPromise;
 				if (this.argv && this.argv.length > 0) {

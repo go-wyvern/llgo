@@ -767,6 +767,9 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 	applyWindowsAMD64StackReserve(conf, &export)
 	export.LDFLAGS = append(export.LDFLAGS, wasmFinalLinkFlags(conf, &export)...)
 	export.LDFLAGS = append(export.LDFLAGS, goJSLoaderLinkFlags(conf, &export)...)
+	if jsModuleHost(conf) {
+		export.LDFLAGS = append(export.LDFLAGS, jsModuleHostFlags()...)
+	}
 	if conf.Goarch == "wasm" && conf.PCLNMode == PCLNExternal {
 		export.LDFLAGS = append(export.LDFLAGS, "-Wl,--export="+pclnIdentitySymbol)
 	}

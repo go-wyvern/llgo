@@ -1,0 +1,32 @@
+# Linked Go packages in the browser
+
+An experimental alternative to a standalone js/wasm executable is a position
+independent main package. Build a GoJS host with LLGo, `-tags=llgo.dylink`,
+`-O1 -pclntab=none`, and use its matching generated `wasm_exec.js`. The
+standard Go loader has a different runtime and ABI.
+
+On the development machine select `interp.TargetJSModule` on an
+`interp.Context`, set Dir to the module root and call
+`CompileIR("main.go", source)`. Save the returned bytes unchanged. Set the
+same target on the LLGo host and call `RunIR(bytes)`. This image is a Wasm
+dynamic library with a dylink.0 header, not LLVM bitcode or a JS factory.
+Build both parts with the same LLGo revision, dependencies and toolchain.
+The build uses Clang, wasm-ld and Binaryen with support for shared Asyncify
+globals.
+
+Only load trusted code. Each invocation gets fresh script globals, but
+imported package state is shared. The two instances have one linear memory,
+function table, stack pointer, shadow root chain and scheduler. The loader
+allocates static data in scanned host storage, applies data relocations, and
+calls init and main via the table. JavaScript is involved at load time.
+The Go collector can see script globals and suspended Go frames. Keep one
+dynamic host per JS realm and finish all calls before the script returns.
+
+## 3.8.1
+
+The initial experiment supports a small runtime export set. It does not
+change the existing native JIT or standalone browser image format. Run
+`go test ./interp -run '^TestDynamicModule$' -v` with emcc, LLVM, wasm-opt
+and Node available. The test compiles the script separately, runs it twice,
+checks fresh globals and shared allocation/collection counters, and checks
+object retention and reclamation under repeated GC.

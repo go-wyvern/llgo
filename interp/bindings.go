@@ -24,6 +24,10 @@ var jsValues []byte
 //go:embed internal/hostwire/message_js.go
 var jsMessage []byte
 
+func (c *Context) compileJSModule(pkg *Package) ([]byte, error) {
+	return build.BuildJSModule(c.Dir, filepath.Base(pkg.filename), pkg.source)
+}
+
 func (c *Context) compileJSIR(pkg *Package) ([]byte, error) {
 	src, err := c.hosts.linkImports(pkg.source)
 	if err != nil {

@@ -33,6 +33,11 @@ const (
 // bytes in a js/wasm host using RunIR.
 const TargetJSWasm = "js/wasm"
 
+// TargetJSModule builds a relocatable Go main package for a compatible
+// LLGo js/wasm host built with -tags=llgo.dylink. Only load trusted modules.
+// They share all of the host's linear memory and its live Go runtime.
+const TargetJSModule = "js/wasm-module"
+
 // ErrUnsupported means there is no execution backend for this target.
 var ErrUnsupported = errors.New("interp: execution is unavailable on this target")
 
@@ -165,6 +170,11 @@ func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
 		ir, err = c.compileIR(pkg)
 	case TargetJSWasm:
 		ir, err = c.compileJSIR(pkg)
+	case TargetJSModule:
+		if len(c.hosts) != 0 {
+			return nil, fmt.Errorf("interp: dynamic modules import linked Go packages directly")
+		}
+		ir, err = c.compileJSModule(pkg)
 	default:
 		return nil, fmt.Errorf("interp: unknown IR target %q", c.Target)
 	}
@@ -182,6 +192,9 @@ func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
 func (c *Context) RunIR(ir []byte) (int, error) {
 	if err := c.checkMode(); err != nil {
 		return 2, err
+	}
+	if c.Target == TargetJSModule {
+		return c.runJSModule(ir)
 	}
 	return c.runIR(ir)
 }

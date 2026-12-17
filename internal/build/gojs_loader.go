@@ -147,6 +147,9 @@ func publishGoJSLoaderFrom(ctx *context, driverOutput string, verbose bool, root
 	if err != nil {
 		return fmt.Errorf("copy %s: %w", goJSLoaderScriptName, err)
 	}
+	if jsModuleHost(ctx.buildConf) {
+		loader = append(loader, jsModuleLoader...)
+	}
 	combined := combineGoJSExec(goJSWasmModuleName(ctx, driverOutput), factory, loader)
 	if err := writeFileAtomic(dest, combined); err != nil {
 		return fmt.Errorf("copy %s: %w", filepath.Base(dest), err)

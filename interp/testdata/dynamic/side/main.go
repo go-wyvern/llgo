@@ -1,0 +1,66 @@
+package main
+
+import "runtime"
+
+const size = 64 << 10
+
+type block [size]byte
+
+var saved [32]*block
+var started bool
+
+//go:noinline
+func publish(i int) {
+	p := new(block)
+	p[0], p[size-1] = byte(i+1), byte(255-i)
+	saved[i] = p
+}
+
+//go:noinline
+func heapBytes() uint64 {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.HeapAlloc
+}
+
+//go:noinline
+func check() {
+	for i, p := range saved {
+		if p[0] != byte(i+1) || p[size-1] != byte(255-i) {
+			panic("lost dynamic global")
+		}
+		saved[i] = nil
+	}
+}
+
+func main() {
+	if started {
+		panic("dynamic globals reused")
+	}
+	started = true
+	runtime.GC()
+	baseline := heapBytes()
+	for i := range saved {
+		publish(i)
+	}
+	// Most of the pointers are now reachable only through relocated data.
+	local := new(block)
+	local[0] = 42
+	runtime.GC()
+	runtime.GC()
+	if local[0] != 42 {
+		panic("lost local")
+	}
+	live := heapBytes()
+	if live < baseline+30*size {
+		panic("live objects collected")
+	}
+	check()
+	runtime.GC()
+	runtime.GC()
+	// The collector is conservative. Some stale addresses can remain on
+	// fiber stacks, but clearing these roots should free at least half.
+	if heapBytes()+16*size > live {
+		panic("dynamic objects not reclaimed")
+	}
+}

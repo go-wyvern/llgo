@@ -1,0 +1,58 @@
+//go:build cgo && !ios && !llgo && (darwin || linux || windows)
+
+package interp_test
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/xgo-dev/llgo/internal/build"
+	"github.com/xgo-dev/llgo/internal/optlevel"
+	"github.com/xgo-dev/llgo/interp"
+)
+
+func TestDynamicModule(t *testing.T) {
+	c, root := browserContext(t)
+	c.Dir, c.Target = root, interp.TargetJSModule
+	src, err := os.ReadFile("testdata/dynamic/side/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := c.CompileIR("main.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err = os.WriteFile(filepath.Join(dir, "image.wasm"), image, 0600); err != nil {
+		t.Fatal(err)
+	}
+	conf := build.NewDefaultConf(build.ModeBuild)
+	conf.Goos, conf.Goarch, conf.Tags = "js", "wasm", "llgo.dylink"
+	conf.PCLNMode, conf.PCLNModeSet = build.PCLNNone, true
+	conf.OptLevel = optlevel.O1
+	conf.OutFile = filepath.Join(dir, "host.wasm")
+	if _, err = build.Build(build.Invocation{Dir: root, Args: []string{"./interp/testdata/dynamic/host"}, Config: conf}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "-e", `
+ const fs = require('fs');
+ require('./wasm_exec.js');
+ const go = new Go();
+ globalThis.image = new Uint8Array(fs.readFileSync("image.wasm"));
+ WebAssembly.instantiate(fs.readFileSync("host.wasm"),go.importObject)
+ .then(({instance})=>go.run(instance))
+ .catch(err=>{ console.error(err); process.exitCode = 1; });
+ `)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil || !bytes.Equal(bytes.TrimSpace(out), []byte("dynamic ok")) {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+}
