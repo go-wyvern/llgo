@@ -35,7 +35,7 @@ func TestBrowserObjectHandles(t *testing.T) {
 	run := newBrowserRun()
 	for i, v := range []any{(*hostActor)(nil), a, a, new(other)} {
 		m := new(hostwire.Message)
-		run.put(m, reflect.ValueOf(v))
+		run.put(m, reflect.ValueOf(v), nil)
 		var id uint64
 		m.Get(&id)
 		if want := []uint64{0, 1, 1, 2}[i]; id != want {
@@ -72,5 +72,33 @@ func TestBrowserCleanup(t *testing.T) {
 	run.subscribe(nil, func() { calls++ })
 	if calls != 3 || len(run.events) != 0 {
 		t.Fatal("leaked late subscription")
+	}
+}
+
+func TestAwaitFirstCompletion(t *testing.T) {
+	run := newBrowserRun()
+	c := NewContext()
+	err := c.RegisterPackage(HostPackage{Path: "clock", Name: "clock", Funcs: map[string]any{
+		"Wait": Await(func(resume func(any)) func() {
+			resume(1)
+			resume(map[string]int{}) // an unsupported value must be ignored
+			return nil
+		}),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := new(hostwire.Message)
+	m.Put("clock")
+	m.Put("Wait")
+	m.Put(c.hosts["clock"].calls["Wait"].signature)
+	m.Put(true)
+	n := 0
+	_, err = c.hosts.invoke(m, func(call *hostwire.Message) (*hostwire.Message, error) {
+		n++
+		return new(hostwire.Message), nil
+	}, run)
+	if err != nil || run.close() != nil || n != 1 {
+		t.Fatalf("completions=%d, call=%v, run=%v", n, err, run.err)
 	}
 }

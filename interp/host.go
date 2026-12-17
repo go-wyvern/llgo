@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"maps"
 	"reflect"
-	"strings"
 
 	"golang.org/x/mod/module"
 )
@@ -20,7 +19,9 @@ type HostPackage struct {
 	Path, Name string
 	Funcs      map[string]any
 	Objects    map[string]HostObject
-	Source     []byte
+	// Types maps public names to named scalar and interface types on js/wasm.
+	Types  map[string]reflect.Type
+	Source []byte
 }
 
 // HostObject exposes an opaque pointer type to a js/wasm script. Type is
@@ -38,14 +39,18 @@ type hostPackages map[string]registeredPackage
 
 type registeredPackage struct {
 	HostPackage
-	calls       map[string]hostFunction
-	browserOnly bool
+	calls        map[string]hostFunction
+	browserOnly  bool
+	wireTypes    map[string]reflect.Type
+	declarations map[string]string
+	typed        bool
 }
 
 type hostFunction struct {
 	fn        reflect.Value
 	signature string
 	event     bool
+	mode      callMode
 }
 
 // RegisterPackage adds a trusted package to this context. Register before
@@ -53,14 +58,19 @@ type hostFunction struct {
 // Functions accept and return built-in booleans, signed and unsigned integers
 // (except uintptr), floats, strings and []byte by value. The last result may
 // also be error (message only).
-// On js/wasm, functions, methods and callbacks can also use pointers from
-// Objects in the same package. The script sees opaque, run-local proxies.
+//
+// On js/wasm, functions, methods and callbacks also support named scalar
+// and interface Types, any, one-dimensional slices and pointers from Objects
+// in the same package. The script sees opaque, run-local proxies. Host
+// functions and methods can be variadic. Use Async and Await to let script
+// event handlers wait for later host notifications.
 //
 // Callback arguments are synchronous and valid only during the call unless
 // the host function or method returns a single func(). This js/wasm form
 // subscribes the callbacks until the script calls the returned function or
 // RunIR ends. The host's returned function (if non-nil) removes the handlers.
-// Keep main alive to receive events. All handlers must return promptly.
+// Keep main alive to receive events. Host bindings and synchronous callbacks
+// must return promptly to let the browser deliver later events.
 func (c *Context) RegisterPackage(pkg HostPackage) error {
 	if err := module.CheckImportPath(pkg.Path); err != nil {
 		return fmt.Errorf("interp: %w", err)
@@ -77,7 +87,7 @@ func (c *Context) RegisterPackage(pkg HostPackage) error {
 	if _, exists := c.hosts[pkg.Path]; exists {
 		return fmt.Errorf("interp: package %q already registered", pkg.Path)
 	}
-	if len(pkg.Source) == 0 && len(pkg.Funcs) == 0 && len(pkg.Objects) == 0 {
+	if len(pkg.Source) == 0 && len(pkg.Funcs) == 0 && len(pkg.Objects) == 0 && len(pkg.Types) == 0 {
 		return fmt.Errorf("interp: empty host package %q", pkg.Path)
 	}
 	if len(pkg.Source) > 0 {
@@ -91,6 +101,9 @@ func (c *Context) RegisterPackage(pkg HostPackage) error {
 	}
 	pkg.Objects = maps.Clone(pkg.Objects)
 	reg := registeredPackage{HostPackage: pkg, calls: make(map[string]hostFunction), browserOnly: len(pkg.Objects) > 0}
+	if err := reg.registerTypes(); err != nil {
+		return fmt.Errorf("interp: %s: %w", pkg.Path, err)
+	}
 	seen := make(map[reflect.Type]bool)
 	for name, obj := range pkg.Objects {
 		if !token.IsIdentifier(name) || !token.IsExported(name) {
@@ -107,6 +120,7 @@ func (c *Context) RegisterPackage(pkg HostPackage) error {
 			return fmt.Errorf("interp: %s: duplicate object type %s", pkg.Path, t)
 		}
 		seen[t] = true
+		reg.wireTypes["*"+name] = t
 		for method, fn := range obj.Methods {
 			if !token.IsIdentifier(method) || !token.IsExported(method) {
 				return fmt.Errorf("interp: invalid method name %q", method)
@@ -137,6 +151,10 @@ func (c *Context) RegisterPackage(pkg HostPackage) error {
 
 // Resolve method expressions and signatures once, outside the event loop.
 func (pkg *registeredPackage) add(name string, f any, receiver reflect.Type) error {
+	var mode callMode
+	if spec, ok := f.(specialFunc); ok {
+		f, mode = spec.fn, spec.mode
+	}
 	fn := reflect.ValueOf(f)
 	if fn.Kind() != reflect.Func || fn.IsNil() {
 		return fmt.Errorf("expected a non-nil function")
@@ -149,13 +167,26 @@ func (pkg *registeredPackage) add(name string, f any, receiver reflect.Type) err
 		return err
 	}
 	event := subscription(t)
-	pkg.calls[name] = hostFunction{fn, pkg.signature(t), event}
-	pkg.browserOnly = pkg.browserOnly || event
+	if mode != "" {
+		if err := checkModeSignature(t, mode); err != nil {
+			return err
+		}
+	}
+	sig := pkg.signature(t)
+	if mode != "" {
+		sig = string(mode) + " " + sig
+	}
+	if needsCodec(t) {
+		pkg.typed = true
+		sig += pkg.schema(t)
+	}
+	pkg.calls[name] = hostFunction{fn, sig, event, mode}
+	pkg.browserOnly = pkg.browserOnly || event || pkg.typed || t.IsVariadic()
 	return nil
 }
 
 func (pkg HostPackage) checkSignature(t reflect.Type, allowCallback bool) error {
-	if t.IsVariadic() || t.Name() != "" {
+	if t.Name() != "" || (!allowCallback && t.IsVariadic()) {
 		return fmt.Errorf("unsupported function signature %s", t)
 	}
 	for i := 0; i < t.NumIn(); i++ {
@@ -181,76 +212,4 @@ func (pkg HostPackage) checkSignature(t reflect.Type, allowCallback bool) error 
 		}
 	}
 	return nil
-}
-
-func (pkg HostPackage) hostValue(t reflect.Type) bool {
-	if t.Kind() == reflect.Pointer {
-		return pkg.objectName(t) != ""
-	}
-	if t.PkgPath() != "" {
-		return false
-	}
-	switch t.Kind() {
-	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
-		reflect.Float32, reflect.Float64, reflect.String:
-		return true
-	}
-	return t == reflect.TypeFor[[]byte]()
-}
-
-// A single unsubscribe function distinguishes event registration from a
-// synchronous call. Existing bindings never return functions.
-func subscription(t reflect.Type) bool {
-	if t.NumOut() == 1 && t.Out(0) == reflect.TypeFor[func()]() {
-		for i := 0; i < t.NumIn(); i++ {
-			if t.In(i).Kind() == reflect.Func {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (pkg HostPackage) objectName(t reflect.Type) string {
-	for name, obj := range pkg.Objects {
-		if obj.Type == t {
-			return name
-		}
-	}
-	return ""
-}
-
-// Use guest names in the wire signature. Build-time stubs and the live
-// host can use different concrete Go types for the same registered object.
-func (pkg HostPackage) signature(t reflect.Type) string {
-	if len(pkg.Objects) == 0 {
-		return t.String()
-	}
-	return pkg.typeName(t)
-}
-
-func (pkg HostPackage) typeName(t reflect.Type) string {
-	switch t.Kind() {
-	case reflect.Pointer:
-		return "*" + pkg.objectName(t)
-	case reflect.Func:
-		in := make([]string, t.NumIn())
-		out := make([]string, t.NumOut())
-		for i := range in {
-			in[i] = pkg.typeName(t.In(i))
-		}
-		for i := range out {
-			out[i] = pkg.typeName(t.Out(i))
-		}
-		s := "func(" + strings.Join(in, ", ") + ")"
-		switch len(out) {
-		case 0:
-			return s
-		case 1:
-			return s + " " + out[0]
-		}
-		return s + " (" + strings.Join(out, ", ") + ")"
-	}
-	return t.String()
 }

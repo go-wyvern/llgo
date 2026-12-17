@@ -12,6 +12,7 @@ import (
 // One js/wasm instance owns its objects and subscriptions. The native
 // transport passes a nil run and only exchanges values.
 type browserRun struct {
+	codecs  map[string]*hostwire.Codec
 	ids     map[any]uint64
 	objects []any
 	next    uint64
@@ -29,14 +30,44 @@ type registration struct {
 func newBrowserRun() *browserRun {
 	return &browserRun{
 		ids:    make(map[any]uint64),
+		codecs: make(map[string]*hostwire.Codec),
 		events: make(map[uint64]registration),
 		failed: make(chan struct{}),
 	}
 }
 
+func (r *browserRun) codec(pkg registeredPackage) *hostwire.Codec {
+	if !pkg.typed {
+		return nil
+	}
+	c := r.codecs[pkg.Path]
+	if c == nil {
+		c = &hostwire.Codec{Types: pkg.wireTypes, Handle: r.handle, Object: r.object}
+		r.codecs[pkg.Path] = c
+	}
+	return c
+}
+
 // Pointers stay in the host. Repeated references to one object get one ID,
 // including when the object travels back through a callback.
-func (r *browserRun) put(m *hostwire.Message, v reflect.Value) {
+func (r *browserRun) handle(p any) uint64 {
+	id := r.ids[p]
+	if id == 0 {
+		r.objects = append(r.objects, p)
+		id = uint64(len(r.objects))
+		r.ids[p] = id
+	}
+	return id
+}
+
+func (r *browserRun) object(t reflect.Type, id uint64) any {
+	if id == 0 || id > uint64(len(r.objects)) || reflect.TypeOf(r.objects[id-1]) != t {
+		panic(fmt.Sprintf("interp: invalid host object %d for %s", id, t))
+	}
+	return r.objects[id-1]
+}
+
+func (r *browserRun) put(m *hostwire.Message, v reflect.Value, codec *hostwire.Codec) {
 	switch {
 	case v.Type() == reflect.TypeFor[error]():
 		e, _ := v.Interface().(error)
@@ -44,21 +75,20 @@ func (r *browserRun) put(m *hostwire.Message, v reflect.Value) {
 	case v.Kind() == reflect.Pointer:
 		var id uint64
 		if !v.IsNil() {
-			p := v.Interface()
-			id = r.ids[p]
-			if id == 0 {
-				r.objects = append(r.objects, p)
-				id = uint64(len(r.objects))
-				r.ids[p] = id
-			}
+			id = r.handle(v.Interface())
 		}
 		m.Put(id)
+	case codec != nil && needsCodec(v.Type()):
+		codec.Put(m, v)
 	default:
 		m.Put(v.Interface())
 	}
 }
 
-func (r *browserRun) get(m *hostwire.Message, t reflect.Type) reflect.Value {
+func (r *browserRun) get(m *hostwire.Message, t reflect.Type, codec *hostwire.Codec) reflect.Value {
+	if codec != nil && needsCodec(t) {
+		return codec.Get(m, t)
+	}
 	if t.Kind() != reflect.Pointer {
 		v := reflect.New(t)
 		m.Get(v.Interface())
@@ -69,10 +99,7 @@ func (r *browserRun) get(m *hostwire.Message, t reflect.Type) reflect.Value {
 	if id == 0 {
 		return reflect.Zero(t)
 	}
-	if id > uint64(len(r.objects)) || reflect.TypeOf(r.objects[id-1]) != t {
-		panic(fmt.Sprintf("interp: invalid host object %d for %s", id, t))
-	}
-	return reflect.ValueOf(r.objects[id-1])
+	return reflect.ValueOf(r.object(t, id))
 }
 
 func (r *browserRun) subscribe(scope *callbackScope, cancel func()) uint64 {
@@ -118,6 +145,13 @@ func (r *browserRun) close() error {
 	return r.err
 }
 
+func (r *browserRun) fail(err error) {
+	if r.err == nil {
+		r.err = err
+		close(r.failed)
+	}
+}
+
 // Event handlers run on the JS event loop. Do not hold a lock across
 // the call: a handler can unsubscribe itself before it returns. Unlike a
 // synchronous callback, a delayed failure has no caller in the guest. Wake
@@ -131,9 +165,8 @@ func (c *callbackScope) fire(index int, t reflect.Type, args []reflect.Value) (r
 				// result. Keep actual callback errors even if main also
 				// returned (for example, after a deferred channel close).
 				_, failed := v.(callbackFailure)
-				if r.err == nil && (!r.closed || failed) {
-					r.err = fmt.Errorf("interp: event callback: %v", v)
-					close(r.failed)
+				if !r.closed || failed {
+					r.fail(fmt.Errorf("interp: event callback: %v", v))
 				}
 				results = zeroResults(t)
 			}

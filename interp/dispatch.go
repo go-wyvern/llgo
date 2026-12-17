@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"sync/atomic"
 
 	"github.com/xgo-dev/llgo/interp/internal/hostwire"
 )
@@ -41,6 +42,7 @@ func (h hostPackages) invoke(req *hostwire.Message, callback invokeCallback, run
 	if run == nil && pkg.browserOnly {
 		return nil, fmt.Errorf("%w: host objects and events require js/wasm", ErrUnsupported)
 	}
+	codec := run.codec(pkg)
 	var scope *callbackScope
 	// A failed registration must not leave live callbacks in the host.
 	defer func() {
@@ -61,18 +63,23 @@ func (h hostPackages) invoke(req *hostwire.Message, callback invokeCallback, run
 				return nil, fmt.Errorf("interp: missing script callback for %s.%s", path, name)
 			}
 			if scope == nil {
-				scope = &callbackScope{run: run, callback: callback}
+				scope = &callbackScope{run: run, callback: callback, codec: codec, once: binding.mode == awaitCall}
 			}
 			args[i] = scope.bind(i, t.In(i), binding.event)
 			continue
 		}
-		args[i] = run.get(req, t.In(i))
+		args[i] = run.get(req, t.In(i), codec)
 	}
 	if req.Len() != 0 {
 		return nil, fmt.Errorf("interp: unexpected arguments for %s.%s", path, name)
 	}
 	reply = hostwire.New(hostwire.Return)
-	results := f.Call(args)
+	var results []reflect.Value
+	if t.IsVariadic() {
+		results = f.CallSlice(args)
+	} else {
+		results = f.Call(args)
+	}
 	if binding.event {
 		cancel := results[0].Interface().(func())
 		reply.Put(run.subscribe(scope, cancel))
@@ -80,7 +87,7 @@ func (h hostPackages) invoke(req *hostwire.Message, callback invokeCallback, run
 		return reply, nil
 	}
 	for _, result := range results {
-		run.put(reply, result)
+		run.put(reply, result, codec)
 	}
 	return reply, nil
 }
@@ -90,21 +97,30 @@ func (h hostPackages) invoke(req *hostwire.Message, callback invokeCallback, run
 type callbackFailure struct{ error }
 
 type callbackScope struct {
-	mu       sync.Mutex
-	callback invokeCallback
-	run      *browserRun
+	mu        sync.Mutex
+	callback  invokeCallback
+	run       *browserRun
+	codec     *hostwire.Codec
+	once      bool
+	delivered atomic.Bool
 }
 
 func (c *callbackScope) close() {
 	c.mu.Lock()
 	c.callback = nil
 	c.run = nil
+	c.codec = nil
 	c.mu.Unlock()
 }
 
 func (c *callbackScope) bind(index int, t reflect.Type, event bool) reflect.Value {
 	return reflect.MakeFunc(t, func(args []reflect.Value) []reflect.Value {
 		if event {
+			// A host can complete inline, even more than once before
+			// registration returns. Drop duplicates before encoding.
+			if c.once && c.delivered.Swap(true) {
+				return nil
+			}
 			return c.fire(index, t, args)
 		}
 		if !c.mu.TryLock() {
@@ -119,10 +135,10 @@ func (c *callbackScope) bind(index int, t reflect.Type, event bool) reflect.Valu
 }
 
 func (c *callbackScope) call(index int, t reflect.Type, args []reflect.Value) []reflect.Value {
-	run := c.run
+	run, codec := c.run, c.codec
 	call := hostwire.New(int32(index))
 	for _, arg := range args {
-		run.put(call, arg)
+		run.put(call, arg, codec)
 	}
 	reply, err := c.callback(call)
 	if err != nil {
@@ -130,7 +146,7 @@ func (c *callbackScope) call(index int, t reflect.Type, args []reflect.Value) []
 	}
 	results := make([]reflect.Value, t.NumOut())
 	for i := range results {
-		results[i] = run.get(reply, t.Out(i))
+		results[i] = run.get(reply, t.Out(i), codec)
 	}
 	if reply.Len() != 0 {
 		panic("invalid script callback response")

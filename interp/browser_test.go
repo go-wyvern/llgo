@@ -20,8 +20,8 @@ import (
 // Only the public object name and signatures must match the Wasm host.
 type actorSpec struct{}
 
-// Compile both sides with LLGo. Node supplies the WebAssembly engine for CI.
-func TestBrowserIR(t *testing.T) {
+func browserContext(t *testing.T) (*interp.Context, string) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("builds a Wasm host and guest")
 	}
@@ -39,6 +39,12 @@ func TestBrowserIR(t *testing.T) {
 	t.Setenv("GOPROXY", "off")
 	c := interp.NewContext()
 	c.Dir, c.Target = t.TempDir(), interp.TargetJSWasm
+	return c, root
+}
+
+// Compile both sides with LLGo. Node supplies the WebAssembly engine for CI.
+func TestBrowserIR(t *testing.T) {
+	c, root := browserContext(t)
 	// Only signatures are needed on the build machine.
 	if err := c.RegisterPackage(interp.HostPackage{
 		Path: "example.org/engine/v4", Name: "engine",
@@ -110,6 +116,11 @@ func main(){
 	if err != nil {
 		t.Fatal(err)
 	}
+	replayBrowser(t, root, ir, "./interp/testdata/webhost")
+}
+
+func replayBrowser(t *testing.T, root string, ir []byte, hostPath string) {
+	t.Helper()
 	release := t.TempDir()
 	if err := os.WriteFile(filepath.Join(release, "game.llgo"), ir, 0600); err != nil {
 		t.Fatal(err)
@@ -120,7 +131,7 @@ func main(){
 	conf.OptLevel = optlevel.O1
 	conf.PCLNMode, conf.PCLNModeSet = build.PCLNNone, true
 	conf.OutFile = filepath.Join(release, "host.wasm")
-	if _, err := build.Build(build.Invocation{Dir: root, Args: []string{"./interp/testdata/webhost"}, Config: conf}); err != nil {
+	if _, err := build.Build(build.Invocation{Dir: root, Args: []string{hostPath}, Config: conf}); err != nil {
 		t.Fatal(err)
 	}
 

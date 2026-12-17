@@ -16,6 +16,18 @@ type wasmJSEvent struct {
 	returned bool
 }
 
+// InWasmEvent reports whether this goroutine owns a synchronous JS
+// callback stack. Another goroutine can safely wait for a later JS task.
+func InWasmEvent() bool {
+	gp := getg()
+	for _, e := range wasmJSEvents {
+		if e.gp == gp {
+			return true
+		}
+	}
+	return false
+}
+
 func HandleWasmEvent(handler func()) {
 	e := &wasmJSEvent{gp: getg()}
 	wasmJSEvents = append(wasmJSEvents, e)
