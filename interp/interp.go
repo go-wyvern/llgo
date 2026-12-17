@@ -29,8 +29,10 @@ const (
 	EnableCachedReg Mode = 1 << 14
 )
 
-// TargetJSWasm selects a browser image for CompileIR. Run the returned
-// bytes in a js/wasm host using RunIR.
+// TargetJSWasm selects a browser image for CompileIR. With ordinary Go
+// imports, load targets/wasm_exec.js and call await Go.runIR(bytes) to
+// run the application in a single WebAssembly instance. Images that use
+// callbacks registered in a separate Go host require that host's RunIR.
 const TargetJSWasm = "js/wasm"
 
 // ErrUnsupported means there is no execution backend for this target.
@@ -41,8 +43,14 @@ var ErrUnsupported = errors.New("interp: execution is unavailable on this target
 // controls RunInterp and RunIR. Target selects the CompileIR output (empty
 // for native, TargetJSWasm for browsers). Do not modify a Context during use.
 type Context struct {
-	Mode           Mode
-	Target         string
+	Mode   Mode
+	Target string
+	// Bootstrap names an optional package linked into the same browser
+	// module as the script. Its Main(func()) decides when to invoke main.
+	Bootstrap string
+	// OptimizeWasm selects the release profile for browser images. It
+	// trades longer builds for -O3 and reusable coroutine stacks.
+	OptimizeWasm   bool
 	Dir, Runner    string
 	Stdin          *os.File
 	Stdout, Stderr io.Writer
@@ -150,7 +158,8 @@ func (c *Context) runContext() context.Context {
 
 // CompileIR compiles a Go main file without executing it. The returned bytes
 // form a target-specific executable image that can be saved and passed to
-// RunIR in another process. The caller owns the bytes.
+// RunIR in another process. See TargetJSWasm for standalone browser use.
+// The caller owns the bytes.
 func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
 	pkg, err := c.LoadFile(filename, source)
 	if err != nil {
@@ -158,6 +167,9 @@ func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
 	}
 	if err := c.checkMode(); err != nil {
 		return nil, err
+	}
+	if (c.Bootstrap != "" || c.OptimizeWasm) && c.Target != TargetJSWasm {
+		return nil, fmt.Errorf("interp: browser options require TargetJSWasm")
 	}
 	var ir []byte
 	switch c.Target {

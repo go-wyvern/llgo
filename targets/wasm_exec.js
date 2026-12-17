@@ -7,6 +7,8 @@
  * the Emscripten factory ahead of this file. new Go() uses the last loaded
  * factory; new Go({ wasm: "app.wasm" }) selects a registered program.
  * A later host script only registers its factory and does not redefine Go.
+ * A standalone loader can start a trusted, self-contained CompileIR image
+ * with const {done} = await Go.runIR(bytes). Await done for the exit code.
  */
 
 (() => {
@@ -138,8 +140,58 @@
 		throw new Error("LLGo: no factory registered for " + name);
 	}
 
+	// Keep in sync with interp/internal/jsimage. Copy the exact view before
+	// yielding so the bytes we execute are the ones whose digest we checked.
+	async function decodeIR(image) {
+		if (ArrayBuffer.isView(image)) {
+			image = new Uint8Array(image.buffer, image.byteOffset, image.byteLength);
+		} else if (Object.prototype.toString.call(image) === "[object ArrayBuffer]") {
+			image = new Uint8Array(image);
+		} else {
+			throw new TypeError("LLGo: expected image bytes");
+		}
+		const bytes = image.slice();
+		const end = bytes.length - 32;
+		if (end < 16 || String.fromCharCode(...bytes.subarray(0, 8)) !== "LLGOWM01") {
+			throw new Error("LLGo: invalid js/wasm image header");
+		}
+		const header = new DataView(bytes.buffer);
+		const split = 16 + header.getUint32(8, true);
+		if (split + header.getUint32(12, true) !== end) {
+			throw new Error("LLGo: invalid js/wasm image lengths");
+		}
+		if (!global.crypto.subtle) {
+			throw new Error("LLGo: image verification requires Web Crypto in a secure context");
+		}
+		const digest = await global.crypto.subtle.digest("SHA-256", bytes.subarray(0, end));
+		if (!new Uint8Array(digest).every((b, i) => b === bytes[end + i])) {
+			throw new Error("LLGo: js/wasm image checksum mismatch");
+		}
+		const wasm = bytes.subarray(16, split);
+		if (String.fromCharCode(...wasm.subarray(0, 8)) !== "\0asm\x01\0\0\0") {
+			throw new Error("LLGo: invalid WebAssembly module header");
+		}
+		const source = new TextDecoder("utf-8", {fatal: true}).decode(bytes.subarray(split, end));
+		// Scope the factory and its UMD exports to this invocation. Never use a
+		// previously bundled program's LLGoModule for a malformed image.
+		const load = new Function("module", "exports", "define", "LLGoModule", source + "\nreturn LLGoModule;");
+		const factory = load();
+		if (typeof factory !== "function") throw new Error("LLGo: missing JavaScript factory");
+		return {wasm, factory};
+	}
+
 	global.Go = class {
-		constructor(options) {
+		// Only run trusted images. The checksum detects corruption, not origin.
+		// Start a single module and resolve once main has exited or suspended.
+		static async runIR(image) {
+			const {wasm, factory} = await decodeIR(image);
+			const go = new this(undefined, factory);
+			// A browser can reject large synchronous Wasm instantiations.
+			const {instance} = await WebAssembly.instantiate(wasm, go.importObject);
+			return go._start(instance);
+		}
+
+		constructor(options, factory = implementationFactory(options)) {
 			const nodeArgs = global.process?.versions?.node ? global.process.argv.slice(2) : [];
 			this.argv = ["js"].concat(nodeArgs);
 			this.env = {};
@@ -156,7 +208,6 @@
 				this._resolveExit = resolve;
 			});
 
-			const factory = implementationFactory(options);
 			this._factoryPromise = Promise.resolve(factory({
 				// Match Go's wasm_exec.js: program output goes through fs.writeSync.
 				// Emscripten print/printErr already strip the trailing newline.
@@ -178,6 +229,9 @@
 					this._notifyExit(code);
 				},
 			}));
+			// Instantiation can fail or take longer than factory initialization.
+			// Observe early rejections until _start awaits the original promise.
+			this._factoryPromise.catch(() => {});
 
 			// Emscripten calls instantiateWasm synchronously while its factory is
 			// evaluated. Keep the standard Go API synchronous at this boundary.
@@ -211,6 +265,10 @@
 		}
 
 		async run(instance) {
+			return (await this._start(instance)).done;
+		}
+
+		async _start(instance) {
 			if (!(instance instanceof WebAssembly.Instance)) {
 				throw new Error("Go.run: WebAssembly.Instance expected");
 			}
@@ -232,7 +290,25 @@
 					throw error;
 				}
 			}
-			if (!this._exited) {
+			return {done: this._waitForExit()};
+		}
+
+		async _waitForExit() {
+			const asyncify = this._module?.Asyncify;
+			if (!this._exited && asyncify?.currData && typeof asyncify.whenDone === "function") {
+				// A suspended event loop can be idle indefinitely. Wait for the
+				// final rewind or onExit without a persistent polling timer.
+				try {
+					const code = await Promise.race([this._exitPromise, asyncify.whenDone()]);
+					this._notifyExit(code ?? 0);
+				} catch (error) {
+					if (error?.name !== "ExitStatus") throw error;
+					this._notifyExit(error.status);
+				} finally {
+					const timer = this._module.llgoWasmHostWait?.timer;
+					if (timer !== undefined) clearTimeout(timer);
+				}
+			} else if (!this._exited) {
 				await new Promise(resolve => {
 					const tick = () => {
 						if (this._exited) {
