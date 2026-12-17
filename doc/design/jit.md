@@ -235,9 +235,9 @@ func main() { fmt.Println(os.Args[0], os.Args[1]) }
   runner and permits another run. `Close` stops the runner and disposes of
   the image. `UnsafeRelease` discards the cleanup error. For a single run,
   use `ctx.RunFile("main.go", source, args)` to manage cleanup automatically.
-- Native host package registration, XGo translation and browser execution
-  remain separate work. On JS/Wasm the portable frontend accepts source
-  and has no native LLVM dependencies. `NewInterp`, `CompileIR` and `RunIR`
+- XGo translation and browser execution remain separate work. On JS/Wasm
+  the portable frontend can load source and register packages without
+  native LLVM dependencies. `NewInterp`, `CompileIR` and `RunIR`
   return errors matching `interp.ErrUnsupported` on that target.
 
 ### Compile once and run a saved image
@@ -278,6 +278,95 @@ temporary file for the runner to map and removes it after the run. It needs
 a compatible Darwin/arm64 runner and its LLVM 23 and GC libraries. Replay
 skips the Go frontend and dependency builds. ORC still compiles and links
 the embedded bitcode on startup.
+
+## Stage 3.7.3 host packages
+
+Use [`Context.RegisterPackage`](../../interp/host.go) before compiling the
+script. A package belongs to one context. The following program runs a host
+closure, calls back into the script and prints `42` from the host.
+
+```go
+package main
+
+import (
+    "fmt"
+    "log"
+
+    "github.com/xgo-dev/llgo/interp"
+)
+
+func main() {
+    ctx := interp.NewContext()
+    total := 0
+    err := ctx.RegisterPackage(interp.HostPackage{
+        Path: "example.org/counter", Name: "counter",
+        Funcs: map[string]any{
+            "Apply": func(n int, f func(int) int) { total += f(n) },
+        },
+    })
+    if err != nil {
+        log.Fatal(err)
+    }
+    ir, err := ctx.CompileIR("main.go", []byte(`package main
+import "example.org/counter"
+func main() { counter.Apply(21, func(n int) int { return n * 2 }) }
+`))
+    if err != nil {
+        log.Fatal(err)
+    }
+    if code, err := ctx.RunIR(ir); err != nil || code != 0 {
+        log.Fatalf("guest exited with %d (%v)", code, err)
+    }
+    fmt.Println(total)
+}
+```
+
+### Building and replaying
+
+- `Path` is the import path and `Name` the Go package name. Use a unique
+  import path suitable for a Go module. Registration rejects duplicate paths
+  and unsupported signatures. It snapshots the source and function map.
+- `Funcs` supplies exported functions in the Go host. The compiler generates
+  typed declarations and call adapters. The image contains their names and
+  signatures. Function addresses and captured host state stay in the host.
+- `Source` optionally supplies a complete Go file in the same package. Use it
+  for guest types, methods, constants, variables and helpers. These compile
+  into the image and can call functions from `Funcs`. A package can also
+  contain only source. The compiler stages packages as temporary modules
+  in a private Go workspace, using the caller's modules and local replacements.
+  It uses module resolution even when the caller has a vendor directory.
+- A new context running saved bytes registers the required `Funcs` again
+  with the same import paths, function names and signatures. It may use new
+  implementations and omit `Source`. Each call checks the binding before
+  invoking it. A missing or incompatible binding fails the run. There is no
+  preflight of unused functions. Earlier calls can already have taken effect.
+- `LoadInterp` and `NewInterp` capture bindings at preparation time.
+  `RunFile` and `RunPkg` use the same registration mechanism.
+
+### Native call boundary
+
+The Darwin/arm64 runner and host exchange values through two private pipes
+per run. Standard streams and the explicit exit channel remain independent.
+Only use trusted scripts and hosts.
+
+- Supported values are built-in booleans, signed and unsigned integers
+  excluding `uintptr`, floats, strings and `[]byte`. The last return value
+  may be `error`. Errors cross as messages and slices are copied. Each
+  encoded request or response is limited to 16 MiB.
+- A host function can take an unnamed script function with these value
+  types as an argument. Call it synchronously, one callback at a time,
+  before the host function returns. A callback may call another host
+  function. Retaining a callback past its call is invalid.
+- Variadic functions, named host types, arbitrary interfaces and pointers
+  cannot cross this boundary. A host panic fails the run. Cancellation
+  stops the guest. The host must arrange for its own blocking functions
+  to return, for example by capturing `Context.RunContext` in a closure.
+- Every host call incurs a process round trip. Keep hot loops, shared
+  objects and long-lived event handlers in guest code, or batch work in a
+  single host call. Browser execution needs a separate backend.
+
+See [the native integration tests](../../interp/host_native_test.go) for
+saved-image rebinding, nested callbacks, shutdown and concurrent callers.
 
 ## Execution model
 

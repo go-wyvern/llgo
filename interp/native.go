@@ -3,6 +3,7 @@
 package interp
 
 import (
+	"maps"
 	"path/filepath"
 
 	"github.com/xgo-dev/llgo/jit"
@@ -16,14 +17,27 @@ func (c *Context) native() *jit.Context {
 	return compiler
 }
 
+func (c *Context) compiler() *jit.Context {
+	compiler := c.native()
+	compiler.Packages = c.hosts.sources()
+	if compiler.Packages[wirePath] != nil {
+		compiler.ServeHost = maps.Clone(c.hosts).serve
+	}
+	return compiler
+}
+
 func (c *Context) compile(pkg *Package) (program, error) {
-	return c.native().Build(filepath.Base(pkg.filename), pkg.source)
+	return c.compiler().Build(filepath.Base(pkg.filename), pkg.source)
 }
 
 func (c *Context) compileIR(pkg *Package) ([]byte, error) {
-	return c.native().CompileIR(filepath.Base(pkg.filename), pkg.source)
+	return c.compiler().CompileIR(filepath.Base(pkg.filename), pkg.source)
 }
 
 func (c *Context) runIR(ir []byte) (int, error) {
-	return c.native().RunIR(c.runContext(), ir, "main.go")
+	// A saved image may request bindings even when the new host has none.
+	// Keep the dispatcher available to diagnose a missing registration.
+	runner := c.native()
+	runner.ServeHost = maps.Clone(c.hosts).serve
+	return runner.RunIR(c.runContext(), ir, "main.go")
 }
