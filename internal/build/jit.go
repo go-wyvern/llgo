@@ -19,6 +19,7 @@ import (
 
 type jitRun struct {
 	image          io.Writer
+	workFile       string
 	kind           jit.ImageKind
 	ctx            stdcontext.Context
 	runner         string
@@ -44,6 +45,8 @@ func RunJIT(ctx stdcontext.Context, runner, dir string, args []string, stdout, s
 type JITImageOptions struct {
 	Kind       jit.ImageKind
 	ReportExit bool
+	// Packages maps an import path to Go file basenames and their contents.
+	Packages map[string]map[string][]byte
 }
 
 // BuildJITImage compiles an in-memory Go main file in its module context.
@@ -73,6 +76,13 @@ func BuildJITImage(dir, name string, source []byte, output io.Writer, opts JITIm
 		conf.Tags = "llgo.jit"
 	}
 	conf.jit = &jitRun{image: output, kind: opts.Kind}
+	if len(opts.Packages) != 0 {
+		conf.jit.workFile, err = jitWorkspace(dir, srcDir, opts.Packages)
+		if err != nil {
+			return fmt.Errorf("llgo: prepare JIT packages: %w", err)
+		}
+		conf.LoaderBuildFlags = append(conf.LoaderBuildFlags, "-mod=readonly")
+	}
 	_, err = Build(Invocation{Dir: dir, Args: []string{backing}, Config: conf})
 	return err
 }
