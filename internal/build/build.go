@@ -191,6 +191,7 @@ type Config struct {
 	CheckLLFiles              bool // check .ll files valid
 	CheckLinkArgs             bool // check linkargs valid
 	ForceEspClang             bool // force to use esp-clang
+	jit                       *jitRun
 	frontendSourceOnly        bool
 	disableSizeSpecialization bool
 	ForceRebuild              bool // force rebuilding of packages that are already up-to-date
@@ -1070,6 +1071,9 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 	if err := loadSyntaxErr(); err != nil {
 		return nil, err
 	}
+	if conf.jit != nil && (len(initial) != 1 || initial[0].Name != "main") {
+		return nil, errors.New("llgo: JIT requires one main package")
+	}
 
 	defaultGODEBUG, err := resolveDefaultGODEBUG(cfg, sourcePatchGOROOT, initial, patterns)
 	if err != nil {
@@ -1387,6 +1391,10 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 			}
 		}
 		return nil, fmt.Errorf("initial package not found")
+	}
+
+	if conf.jit != nil {
+		return allPkgs, runJITProgram(ctx, initial[0], allPkgs)
 	}
 
 	linkMultiple := mode == ModeBuild && (len(initial) > 1 || inv.multipleInitials)
@@ -3006,6 +3014,15 @@ func planMainLink(ctx *context, pkg *packages.Package, pkgs []*aPackage) (*mainL
 		cExports:       cExports,
 	}
 
+	if ctx.buildConf.jit != nil {
+		// The remaining flags configure the executable linker only.
+		return &mainLinkPreparation{
+			linkedOrder:   linkedOrder,
+			archiveInputs: archiveInputs,
+			linkArgs:      linkArgs,
+			gen:           gen,
+		}, nil
+	}
 	if IsFullRpathEnabled() {
 		linkArgs = append(linkArgs, fullRpathArgs(ctx.crossCompile.Toolchain, linkArgs)...)
 	}
@@ -3036,12 +3053,9 @@ func planMainLink(ctx *context, pkg *packages.Package, pkgs []*aPackage) (*mainL
 	}, nil
 }
 
-// buildMainLink consumes the LLVM-free portion of preparation. It may run in
-// an isolated backend Program after the package Programs have been released.
-func buildMainLink(ctx *context, pkg *packages.Package, preparation *mainLinkPreparation, outputPath string, verbose bool) (*mainLinkPlan, error) {
-	if preparation == nil {
-		return nil, errors.New("missing main link preparation")
-	}
+// buildMainEntry finishes the synthetic entry in LLVM before either backend
+// consumes it. The embedded marker (if any) is a separate AOT linker input.
+func buildMainEntry(ctx *context, pkg *packages.Package, preparation *mainLinkPreparation, verbose bool) (Package, string, error) {
 	ctx.pclnExternal = nil
 	ctx.pclnEmbedded = nil
 	ctx.stripDarwinLTOLocals = false
@@ -3056,7 +3070,7 @@ func buildMainLink(ctx *context, pkg *packages.Package, preparation *mainLinkPre
 			var err error
 			embeddedPrintfFloatMarker, err = buildEmbeddedPrintfFloatMarker(ctx, entryPkg.ExportFile)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 		} else {
 			defineEmbeddedPrintfFloatMarker(entryPkg.LPkg)
@@ -3064,10 +3078,10 @@ func buildMainLink(ctx *context, pkg *packages.Package, preparation *mainLinkPre
 	}
 	cExports := preparation.gen.cExports
 	if _, err := lowerMainCExportModule(ctx, entryPkg.LPkg, cExports); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := verifyInitializerGuardOverrides(ctx.initializerGuardsOff, preparation.gen.abiSymbols); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	for _, name := range ctx.initializerGuardsOff {
 		cl.DefineInitializerGuard(entryPkg.LPkg, name, false)
@@ -3084,10 +3098,23 @@ func buildMainLink(ctx *context, pkg *packages.Package, preparation *mainLinkPre
 			fmt.Fprintln(os.Stderr, "llgo: prune native type metadata")
 		}
 		if err := applyDeadcodeDropOverrides(preparation.linkedOrder, entryPkg, preparation.gen.rtInit, trimMethods, verbose, roots...); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
 	entryPkg.LPkg.ApplyTargetBaseline()
+	return entryPkg, embeddedPrintfFloatMarker, nil
+}
+
+// buildMainLink consumes the LLVM-free portion of preparation. It may run in
+// an isolated backend Program after the package Programs have been released.
+func buildMainLink(ctx *context, pkg *packages.Package, preparation *mainLinkPreparation, outputPath string, verbose bool) (*mainLinkPlan, error) {
+	if preparation == nil {
+		return nil, errors.New("missing main link preparation")
+	}
+	entryPkg, embeddedPrintfFloatMarker, err := buildMainEntry(ctx, pkg, preparation, verbose)
+	if err != nil {
+		return nil, err
+	}
 	var entryIR string
 	if ctx.pclnEmbedded != nil {
 		// Retain Go-owned IR, never an LLVM module: native builds release their
@@ -4260,6 +4287,14 @@ func compilePackageModule(ctx *context, aPkg *aPackage, externs []string, verbos
 			return fmt.Errorf("%s: %w", pkgPath, err)
 		}
 		aPkg.LinkArgs = append(aPkg.LinkArgs, pragmaLdflags...)
+	}
+	if ctx.buildConf.jit != nil && pkg.Name == "main" {
+		// ModeRun keeps this module alive through entry generation. Never
+		// provide ORC with a second copy of main in a native archive.
+		if len(aPkg.ObjFiles) != 0 || len(aPkg.ObjBuffers) != 0 {
+			return errors.New("llgo: JIT does not support native objects in the main package")
+		}
+		return nil
 	}
 	if pkg.ExportFile != "" {
 		exportFile, exportBuffer, err := exportPackageObject(ctx, pkg.PkgPath, pkg.ExportFile, ret)

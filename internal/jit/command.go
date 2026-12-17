@@ -5,22 +5,37 @@ package jit
 import (
 	"bytes"
 	"context"
+	"io"
 	"os/exec"
+	"strconv"
 )
 
-// Command prepares a single execution of module (LLVM IR or bitcode).
-// The module defines a C main(int, char **). The runner searches native
-// archives in order and passes name and args to main as argv. Its exit status
-// is the return value of main. Runner diagnostics go to stderr.
-//
-// For this experiment stdin carries the module. Keep module unchanged until
-// the command finishes.
-func Command(ctx context.Context, runner string, module []byte, archives []string, name string, args ...string) *exec.Cmd {
-	argv := make([]string, 0, len(archives)+2+len(args))
-	argv = append(argv, archives...)
+// Program owns the generated C entry module and an optional separate Go main
+// package. Both are LLVM IR or bitcode. Archives are searched in link order.
+type Program struct {
+	Entry, Main         []byte
+	Archives, Libraries []string
+}
+
+// Command passes name and args to the C entry as argv. The runner returns its
+// exit status and writes loader diagnostics to stderr. Keep the program and
+// its native inputs alive until the command finishes.
+func (p Program) Command(ctx context.Context, runner, name string, args ...string) *exec.Cmd {
+	var argv []string
+	var input io.Reader = bytes.NewReader(p.Entry)
+	if len(p.Main) != 0 {
+		// Frame the two modules without writing temporary files or joining
+		// LLVM modules owned by different compilation contexts.
+		argv = append(argv, "--entry-size="+strconv.Itoa(len(p.Entry)))
+		input = io.MultiReader(input, bytes.NewReader(p.Main))
+	}
+	argv = append(argv, p.Archives...)
+	for _, path := range p.Libraries {
+		argv = append(argv, "--dylib="+path)
+	}
 	argv = append(argv, "--", name)
 	argv = append(argv, args...)
 	cmd := exec.CommandContext(ctx, runner, argv...)
-	cmd.Stdin = bytes.NewReader(module)
+	cmd.Stdin = input
 	return cmd
 }

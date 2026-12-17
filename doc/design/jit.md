@@ -24,13 +24,41 @@ echo 'define i32 @main(i32, ptr) { ret i32 42 }' | "$work/llgo-jit" -- demo
 echo "$?"  # 42 is the program's return value
 ```
 
-[Command](../../internal/jit/command.go) sends one trusted IR or bitcode
-module over stdin. Archive paths precede `--`, followed by the program name
-and its arguments. The runner calls the module's C entry and propagates its
-exit status. Loader failures report a diagnostic on stderr and exit with 1.
-The tests build a native archive and check both successful calls and missing
-symbols. A later step must give module input a separate channel to preserve
-program stdin.
+[Program.Command](../../internal/jit/command.go) sends trusted LLVM IR or
+bitcode over stdin. The runner accepts a single module defining a C entry.
+Archive paths precede `--`, followed by the program name and its arguments.
+The runner calls the entry and propagates its exit status. Loader failures
+report a diagnostic on stderr and exit with 1.
+
+## Stage 2 compiler integration
+
+[build.RunJIT](../../internal/build/jit.go) runs one main package in a
+separate process on Darwin/arm64. It uses the normal package loader and
+dependency cache with PCLN disabled. The build regenerates the main package
+on each run and shares entry generation with AOT. It skips native object
+emission for both modules and never invokes the executable linker.
+
+The compiler sends entry bitcode followed by main bitcode. `--entry-size=N`
+gives the split point in bytes. ORC searches native archives in link order
+and loads the Darwin runtime libraries supplied through `--dylib=path`.
+The build script selects the ORC runtime archive from LLVM 23 for Mach-O
+thread-local storage. Keep that LLVM installation available to the runner.
+
+Run the integration test from the checkout with LLVM 23 on PATH.
+
+```sh
+LLGO_ROOT="$PWD" go test -count=1 -v ./internal/build -run '^TestJIT'
+```
+
+The test compares initialization and output with AOT, checks cold and warm
+dependency caches, edits the main source and inspects the build trace for
+unexpected native links. It also runs a single file importing `fmt` and
+rejects an unresolved import.
+
+This experiment consumes stdin for bitcode. It rejects native objects in
+the main package and linker arguments outside the supported `-Ldir` and
+`-lname` forms. GC roots for JIT data still need the stage 3 lifetime work.
+Use only trusted test programs.
 
 ## Execution model
 
@@ -117,8 +145,9 @@ on them. The experiment used temporary IR edits and covered only main-package
 globals.
 
 - The entry's weak `runtime.init` and `syscall.init` stubs collided with
-  definitions pulled from archives. Test programs both with and without
-  the real definitions. Resolve this when generating the entry.
+  definitions pulled from archives. The JIT entry now declares the
+  initializers supplied by the package graph and keeps fallback stubs for
+  missing definitions.
 - [Darwin argument handling](../../runtime/internal/lib/runtime/link_darwin_llgo.go)
   reads the environment and Apple vectors after `argv`. Give the runner a
   valid startup layout or an explicit runtime adapter. Test empty and

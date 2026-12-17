@@ -17,6 +17,16 @@ fi
 bindir=$("$config" --bindir)
 libdir=$("$config" --libdir)
 library=$("$config" --link-shared --libfiles orcjit native irreader)
-exec "$bindir/clang++" -std=c++17 -fno-exceptions -O2 \
+output=$1
+set --
+if [ "$(uname -s)" = Darwin ]; then
+    orc_rt=$("$bindir/clang" --print-file-name=liborc_rt_osx.a)
+    if [ ! -f "$orc_rt" ]; then
+        echo "llgo-jit requires the Darwin ORC runtime, missing $orc_rt" >&2
+        exit 1
+    fi
+    set -- "-DLLGO_ORC_RUNTIME=\"$orc_rt\""
+fi
+exec "$bindir/clang++" "$@" -std=c++17 -fno-exceptions -O2 \
     -I"$("$config" --includedir)" "$(dirname "$0")/main.cpp" \
-    "$library" "-Wl,-rpath,$libdir" -o "$1"
+    "$library" "-Wl,-rpath,$libdir" -o "$output"
