@@ -38,6 +38,10 @@ const TargetJSWasm = "js/wasm"
 // They share all of the host's linear memory and its live Go runtime.
 const TargetJSModule = "js/wasm-module"
 
+// TargetLLI selects the in-process LLVM IR interpreter in LLGo browser
+// hosts linked with llgo.lli. Only load trusted IR built for this host.
+const TargetLLI = "js/wasm-lli"
+
 // ErrUnsupported means there is no execution backend for this target.
 var ErrUnsupported = errors.New("interp: execution is unavailable on this target")
 
@@ -196,6 +200,9 @@ func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
 func (c *Context) RunIR(ir []byte) (int, error) {
 	if err := c.checkMode(); err != nil {
 		return 2, err
+	}
+	if c.Target == TargetLLI {
+		return c.runLLI(ir)
 	}
 	if c.Target == TargetJSModule {
 		return c.runJSModule(ir)

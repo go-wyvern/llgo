@@ -1,0 +1,11 @@
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const dir = process.argv[2] || "build";
+require(path.resolve(dir, "wasm_exec.js"));
+const go = new Go();
+globalThis.image = new Uint8Array(fs.readFileSync(process.argv[3] || "build/host.bc"));
+WebAssembly.instantiate(fs.readFileSync(path.join(dir, "host.wasm")), go.importObject)
+  .then(({instance}) => go.run(instance))
+  .then(code => assert.equal(code, 0))
+  .catch(err => { console.error(err); process.exitCode = 1; });

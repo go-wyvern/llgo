@@ -135,3 +135,38 @@ host logic took **0.406 ms p50, 0.419 ms p95** (16 calls per sample). The
 simplified integer kernels understate the cost of interpreting LLGo's
 interface and method-call code. These figures describe one isolated update
 on one computer. They do not measure a running game's FPS.
+
+## 4.4 · LLGo host in one Wasm instance
+
+The opt-in `llgo.lli` build links LLVM into an LLGo browser program. Use
+the same LLVM archives as in 4.2, Emscripten and a native LLGo compiler.
+No runtime library download, JS module linker or child Wasm instance is
+needed. The example checks method lookup, repeated loading and an object
+that remains reachable through a host handle across explicit collections.
+
+```sh
+export LLGO_ROOT="$(cd ../../.. && pwd)"
+bash build-host.sh
+export LLGO_LLI_ARCHIVE="$PWD/build/liblli.a"
+go build -o build/llgo ../../../cmd/llgo
+go run ../../../chore/llihost -o ../../../interp/testdata/lli/register_js_wasm.go ../../../interp/testdata/lli/api
+llvm-as ../../../interp/testdata/lli/host.ll -o build/host.bc
+GOOS=js GOARCH=wasm build/llgo build -tags=llgo.lli,llgo.wasm.nocallers \
+  -pclntab=none -O1 -o "$PWD/build/host.wasm" ../../../interp/testdata/lli
+node run-host.cjs
+```
+
+The generator imports the selected packages and registers their exported
+non-generic functions once at host build time. Use `-only New,Open` to
+limit the function set. Returned objects expose Go methods by reflection.
+No guest proxy package is generated. The function table is process-wide.
+Only provide trusted scripts with capabilities you intend them to have.
+
+Set `ctx.Target = interp.TargetLLI` and call `ctx.RunIR(data)` with trusted
+wasm32 LLVM text or bitcode in the interpreter ABI. The entry is
+`i64 @main.main()`. A host call names a package function or a method on
+a nonzero receiver handle. It carries up to four 64-bit arguments and
+at most one result. Integers, float64 bits and booleans are passed by
+value. Object and string handles refer to Go values retained for this run.
+This ABI is separate from arbitrary LLGo post-ABI IR and the scalar Step
+benchmarks. It does not implement variadic calls or multiple results.
