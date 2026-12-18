@@ -30,6 +30,8 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
+var handles = flag.Bool("handles", false, "preload named types and omit private struct state for opaque host handles")
+
 func main() {
 	output := flag.String("o", "", "output file (required)")
 	dir := flag.String("dir", "", "working directory for Go package resolution")
@@ -86,6 +88,13 @@ func run(output, dir, tags string, patterns []string) error {
 		return fmt.Errorf("no packages to export")
 	}
 	sort.Slice(roots, func(i, j int) bool { return roots[i].Path() < roots[j].Path() })
+	if *handles {
+		prelude := handleTypes(roots)
+		if seen[prelude.Path()] {
+			return fmt.Errorf("reserved type metadata package %q", prelude.Path())
+		}
+		roots = append([]*types.Package{prelude}, roots...)
+	}
 	var buf bytes.Buffer
 	// Omit source positions so local paths are not embedded in the bundle.
 	z := zip.NewWriter(&buf)

@@ -79,3 +79,26 @@ func TestLLIDrain(t *testing.T) {
 		t.Fatal("expected exactly one disposal")
 	}
 }
+
+func TestLLIHostRecover(t *testing.T) {
+	var s lliSession
+	token := new(int)
+	proc, raise := t.Name()+".Try", t.Name()+".Stop"
+	RegisterLLIFunc(raise, func() { panic(token) })
+	RegisterLLIFunc(proc, func(fn func()) (handled bool) {
+		defer func() { handled = recover() == token }()
+		fn()
+		return false
+	})
+	defer lliFunctions.Delete(raise)
+	defer lliFunctions.Delete(proc)
+	s.callback = func(_ string, _ *[6]uint64) (uint64, error) {
+		return s.invoke(raise, 0, [4]uint64{}), nil
+	}
+	s.enter()
+	defer s.leave()
+	h := s.hold(reflect.ValueOf(lliClosure{name: "handler"}))
+	if got := s.invoke(proc, 0, [4]uint64{h}); got != 1 || s.err != nil {
+		t.Fatalf("panic was lost across a nested callback: %d, %v", got, s.err)
+	}
+}

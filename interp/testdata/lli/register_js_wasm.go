@@ -8,6 +8,7 @@ import (
 )
 
 func init() {
+	interp.RegisterLLIType("github.com/xgo-dev/llgo/interp/testdata/lli/api.Counter", (*host1.Counter)(nil))
 	interp.RegisterLLIFunc("github.com/xgo-dev/llgo/interp/testdata/lli/api.New", host1.New)
 	interp.RegisterLLIFunc("github.com/xgo-dev/llgo/interp/testdata/lli/api.Raise", host1.Raise)
 	interp.RegisterLLIFunc("github.com/xgo-dev/llgo/interp/testdata/lli/api.Send", host1.Send)

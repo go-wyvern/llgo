@@ -1,4 +1,4 @@
-//go:build !llgo || !llgo.dylink || !js || !wasm || !llgo.wasm.gc.linear || llgo.wasm.workers || nogc || baremetal
+//go:build !llgo || (!llgo.dylink && !llgo.lli) || !js || !wasm || !llgo.wasm.gc.linear || llgo.wasm.workers || nogc || baremetal
 
 package tinygogc
 

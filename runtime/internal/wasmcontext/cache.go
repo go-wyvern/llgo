@@ -3,7 +3,7 @@ package wasmcontext
 import "unsafe"
 
 // Keep one batch of short-lived goroutines across event callbacks. At
-// 128 KiB per stack this holds 8 MiB, at the 512 KiB limit at most 32 MiB.
+// 128 KiB per stack this holds 8 MiB, at the 1 MiB LLI default at most 64 MiB.
 // The single-worker scheduler serializes all calls. Buffers remain explicitly
 // rooted until the next Init takes ownership of the pair.
 type stackPair struct {
@@ -35,7 +35,7 @@ func (p *stackCache) take(size uintptr) stackPair {
 }
 
 func (p *stackCache) put(pair stackPair, size, asyncSize uintptr) bool {
-	if p.n == len(p.pairs) || size < defaultStackSize || size > 512<<10 ||
+	if p.n == len(p.pairs) || size < defaultStackSize || size > 512<<10 && size != defaultStackSize ||
 		size%stackAlignment != 0 || size != asyncSize ||
 		pair.stack == nil || pair.asyncify == nil {
 		return false

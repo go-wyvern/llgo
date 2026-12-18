@@ -30,9 +30,11 @@ type compiler struct {
 	globals, code strings.Builder
 	names         map[*ssa.Function]string
 	values        map[ssa.Value]string
+	byValue       map[ssa.Value]bool
 	fn            *ssa.Function
 	pos           token.Pos
 	serial        int
+	literals      map[string]string
 	defers        map[*ssa.Function]*deferredCall
 }
 
@@ -43,7 +45,7 @@ func Compile(pkg *ssa.Package) (ir []byte, err error) {
 	if pkg == nil || pkg.Pkg == nil || pkg.Pkg.Name() != "main" || pkg.Func("main") == nil || pkg.Func("init") == nil || len(pkg.Func("main").Blocks) == 0 {
 		return nil, fmt.Errorf("llitext: expected a built main package with func main()")
 	}
-	c := &compiler{pkg: pkg, names: make(map[*ssa.Function]string), values: make(map[ssa.Value]string), defers: make(map[*ssa.Function]*deferredCall)}
+	c := &compiler{pkg: pkg, names: make(map[*ssa.Function]string), values: make(map[ssa.Value]string), defers: make(map[*ssa.Function]*deferredCall), literals: make(map[string]string)}
 	defer func() {
 		if v := recover(); v != nil {
 			e, ok := v.(unsupported)
@@ -57,7 +59,10 @@ func Compile(pkg *ssa.Package) (ir []byte, err error) {
 	var funcs []*ssa.Function
 	var add func(*ssa.Function)
 	add = func(f *ssa.Function) {
-		c.names[f] = "main." + f.Name()
+		if _, ok := c.names[f]; ok {
+			return
+		}
+		c.names[f] = f.String()
 		funcs = append(funcs, f)
 		for _, child := range f.AnonFuncs {
 			add(child)
@@ -67,15 +72,23 @@ func Compile(pkg *ssa.Package) (ir []byte, err error) {
 		switch m := pkg.Members[name].(type) {
 		case *ssa.Function:
 			add(m)
+		case *ssa.Type:
+			if n, ok := m.Type().(*types.Named); ok && n.Obj().Pkg() == pkg.Pkg {
+				for i := 0; i < n.NumMethods(); i++ {
+					if method := pkg.Prog.FuncValue(n.Method(i)); method != nil {
+						add(method)
+					}
+				}
+			}
 		case *ssa.Global:
 			c.pos = m.Pos()
-			c.check(types.Unalias(m.Type()).(*types.Pointer).Elem())
-			g := c.global("global i64 0")
+			g := c.storage(c.words(pointerElem(m.Type())))
 			c.values[m] = "ptrtoint (ptr " + g + " to i64)"
 		}
 	}
 	for _, f := range funcs {
 		c.function(f)
+		c.thunk(f)
 	}
 	return []byte(header + c.globals.String() + c.code.String()), nil
 }
@@ -103,7 +116,12 @@ func (c *compiler) global(def string) string {
 
 // LLVM string constants escape individual bytes, including embedded NULs.
 func (c *compiler) literal(s string) string {
-	return c.global(fmt.Sprintf("constant [%d x i8] c%s", len(s)+1, quote(s+"\x00")))
+	if name, ok := c.literals[s]; ok {
+		return name
+	}
+	name := c.global(fmt.Sprintf("constant [%d x i8] c%s", len(s)+1, quote(s+"\x00")))
+	c.literals[s] = name
+	return name
 }
 
 func (c *compiler) line(format string, args ...any) { fmt.Fprintf(&c.code, "  "+format+"\n", args...) }
@@ -116,7 +134,7 @@ func (c *compiler) temp(format string, args ...any) string {
 
 func (c *compiler) function(f *ssa.Function) {
 	c.fn, c.pos = f, f.Pos()
-	if len(f.Blocks) == 0 || f.Signature.Results().Len() > 1 || f.Signature.Recv() != nil || f.Signature.Variadic() {
+	if len(f.Blocks) == 0 || f.Signature.Results().Len() > 1 || f.Signature.Variadic() {
 		c.fail("function %s", f)
 	}
 	if f.Signature.Results().Len() == 1 {
@@ -145,6 +163,7 @@ func (c *compiler) function(f *ssa.Function) {
 	for _, b := range f.Blocks {
 		fmt.Fprintf(&c.code, "b%d:\n", b.Index)
 		if b.Index == 0 && f == c.pkg.Func("main") {
+			c.classes()
 			c.line("call i64 @\"main.init\"()")
 		}
 		for _, inst := range b.Instrs {
@@ -180,7 +199,7 @@ func (c *compiler) check(t types.Type) {
 		if v.Info()&(types.IsInteger|types.IsBoolean|types.IsString) != 0 || v.Kind() == types.Float64 {
 			return
 		}
-	case *types.Pointer, *types.Signature:
+	case *types.Pointer, *types.Signature, *types.Slice, *types.Interface, *types.Struct:
 		return
 	}
 	c.fail("type %s", t)
@@ -225,7 +244,10 @@ func (c *compiler) value(v ssa.Value) string {
 // A host handle is opaque. Only these cells come from our LLVM module.
 func (c *compiler) address(v ssa.Value) string {
 	switch v.(type) {
-	case *ssa.Alloc, *ssa.FreeVar, *ssa.Global:
+	case *ssa.Alloc, *ssa.FreeVar, *ssa.Global, *ssa.IndexAddr, *ssa.FieldAddr:
+		return c.temp("inttoptr i64 %s to ptr", c.value(v))
+	}
+	if c.localStruct(pointerElem(v.Type())) != nil {
 		return c.temp("inttoptr i64 %s to ptr", c.value(v))
 	}
 	c.fail("dereference of %s", v)
@@ -246,7 +268,9 @@ func (c *compiler) instruction(inst ssa.Instruction) {
 		}
 		c.line("ret i64 %s", v)
 	case *ssa.Store:
-		c.line("store i64 %s, ptr %s", c.value(x.Val), c.address(x.Addr))
+		if !c.byValue[x.Addr] {
+			c.store(x)
+		}
 	case *ssa.Phi:
 		if !basicNumeric(x.Type()) {
 			c.fail("phi of type %s", x.Type())
@@ -257,20 +281,17 @@ func (c *compiler) instruction(inst ssa.Instruction) {
 		}
 		c.line("%%%s = phi i64 %s", x.Name(), strings.Join(incoming, ", "))
 	case *ssa.Alloc:
-		c.check(x.Type().Underlying().(*types.Pointer).Elem())
-		var addr string
-		if x.Heap {
-			// The host may call back after main returns. A captured variable
-			// defined once on entry stays live for the lifetime of the module.
-			if c.fn != c.pkg.Func("main") || x.Block().Index != 0 {
-				c.fail("escaping allocation outside main entry")
-			}
-			addr = c.global("global i64 0")
-		} else {
-			addr = c.temp("alloca i64")
-			c.line("store i64 0, ptr %s", addr)
+		if !c.captureParameter(x) {
+			c.alloc(x)
 		}
-		c.line("%%%s = ptrtoint ptr %s to i64", x.Name(), addr)
+	case *ssa.FieldAddr:
+		c.fieldAddr(x)
+	case *ssa.Field:
+		c.field(x)
+	case *ssa.IndexAddr:
+		c.indexAddr(x)
+	case *ssa.Slice:
+		c.pack(x)
 	case *ssa.Call:
 		if !c.lowerRecover(x) {
 			c.call(x)
@@ -280,13 +301,7 @@ func (c *compiler) instruction(inst ssa.Instruction) {
 	case *ssa.RunDefers:
 		c.runDefer(false)
 	case *ssa.MakeInterface:
-		refs := *x.Referrers()
-		if len(refs) != 1 {
-			c.fail("interface value")
-		}
-		if _, ok := refs[0].(*ssa.Panic); !ok {
-			c.fail("interface value")
-		}
+		c.box(x)
 	case *ssa.Panic:
 		if _, ok := x.X.(*ssa.MakeInterface); !ok {
 			c.fail("non-concrete panic payload")
@@ -313,7 +328,11 @@ func (c *compiler) instruction(inst ssa.Instruction) {
 		}
 		c.binary(x)
 	case *ssa.UnOp:
-		c.unary(x)
+		if c.byValue[x.X] {
+			c.line("%%%s = add i64 %s, 0", x.Name(), c.value(x.X))
+		} else {
+			c.unary(x)
+		}
 	case *ssa.Convert:
 		c.convert(x)
 	case *ssa.DebugRef:

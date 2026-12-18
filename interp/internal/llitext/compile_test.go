@@ -23,7 +23,11 @@ func Tick(cb func())
 func SetUsername(s string)
 func CharAt(s string,i int) string
 func Iround(n float64) int
-func Values(a,b,c,d,e int)`),
+func Values(a,b,c,d,e int)
+func Log(args ...any)
+func Sum(label string,x ...int) int
+func Use(x Actor)
+type Actor interface{ Main() }`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +70,23 @@ func main(){ demo.Tick(func(){n++}) }`, []string{"call i64 @llgo_closure", `call
 import "example.org/demo"
 func main() {demo.SetUsername(demo.CharAt("LLGo", demo.Iround(1.7)))}
 `, []string{"4610334938539176755", "example.org/demo.Iround", "example.org/demo.CharAt", "example.org/demo.SetUsername"}},
+		{"heap capture", `package main
+import "example.org/demo"
+func f(n int){demo.Tick(func(){n++})}
+func main(){f(1)}`, []string{"llgo.alloc", "call i64 @llgo_closure"}},
+		{"embedded struct", `package main
+import "example.org/demo"
+type Inner struct{ N int }
+func (p *Inner) Add(n int){ p.N+=n }
+type Actor struct{Inner; *demo.Sprite; Label string}
+var global Actor
+func(s *Actor) Main() { s.Add(3);s.Move(s.N);demo.Log(s.Label,s.N);demo.Sum(s.Label,1,2,3) }
+func main(){ s:=&Actor{Inner:Inner{N:2},Sprite:demo.New("cat")};global=*s;global.Main() }`, []string{"llgo.alloc", "llgo.box.int", "llgo.slice", `@"main.Actor.Main"`, `@"(*main.Inner).Add"`, "Move"}},
+		{"nonempty host interface", `package main
+import "example.org/demo"
+type Cat struct{demo.Sprite; Count int}
+func (s *Cat) Main(){s.Count++;s.Move(s.Count)}
+func main(){demo.Use(new(Cat))}`, []string{"llgo.new.example.org/demo.Sprite", "llgo.interface.Cat", "main.Cat.Main"}},
 		{"numbers", `package main
 func f(i int8,j uint32) bool {
  a:=i*3
@@ -111,7 +132,7 @@ func TestUnsupported(t *testing.T) {
 		"func main(){var x []int; _=append(x, 1)}",
 		"func main(){println(42)}",
 		"import \"example.org/demo\";func main(){demo.Values(1,2,3,4,5)}",
-		"import \"example.org/demo\";func f(n int){demo.Tick(func(){n++})};func main(){f(1)}",
+		"import \"example.org/demo\"; func f(n int){a,b,d,e:=1,2,3,4;demo.Tick(func(){n+=a+b+d+e})};func main(){f(1)}",
 	} {
 		ir, err := compile(t, "package main\n"+src)
 		if ir != nil || err == nil || !strings.Contains(err.Error(), "script.go:2:") || !strings.Contains(err.Error(), "unsupported") {

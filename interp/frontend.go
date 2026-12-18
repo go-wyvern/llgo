@@ -71,6 +71,11 @@ func ReadImports(data []byte) (Imports, error) {
 			return nil, err
 		}
 	}
+	// The metadata prelude populates deps but is not a source import.
+	delete(roots, "internal/llgo/wasmimports")
+	if len(roots) == 0 {
+		return nil, fmt.Errorf("interp: no host packages in archive")
+	}
 	return roots, nil
 }
 

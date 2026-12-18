@@ -140,6 +140,10 @@ on one computer. They do not measure a running game's FPS.
 
 The opt-in `llgo.lli` build links LLVM into an LLGo browser program. Use
 the same LLVM archives as in 4.2, Emscripten and a native LLGo compiler.
+The host build downloads two matching LLVM 20.1.8 sources, verifies their
+SHA-256 checksums, applies `testdata/suspend.patch` and recompiles just
+the interpreter execution object. Its C++ ABI must match the WASI archives.
+Keep Clang with wasm32 support, `patch` and `shasum` on PATH.
 No runtime library download, JS module linker or child Wasm instance is
 needed. The example checks method lookup, repeated loading and an object
 that remains reachable through a host handle across explicit collections.
@@ -151,13 +155,13 @@ export LLGO_LLI_ARCHIVE="$PWD/build/liblli.a"
 go build -o build/llgo ../../../cmd/llgo
 go run ../../../chore/llihost -o ../../../interp/testdata/lli/register_js_wasm.go ../../../interp/testdata/lli/api
 llvm-as ../../../interp/testdata/lli/host.ll -o build/host.bc
-GOOS=js GOARCH=wasm build/llgo build -tags=llgo.lli,llgo.wasm.nocallers \
+GOOS=js GOARCH=wasm build/llgo build -tags=llgo.lli,llgo.wasm.nocallers,llgo.wasm.fibercache \
   -pclntab=none -O1 -o "$PWD/build/host.wasm" ../../../interp/testdata/lli
 node run-host.cjs
 ```
 
 The generator imports the selected packages and registers their exported
-non-generic functions once at host build time. Use `-only New,Open` to
+non-generic functions and structs once at host build time. Use `-only New,Open` to
 limit the function set. Returned objects expose Go methods by reflection.
 No guest proxy package is generated. The function table is process-wide.
 Only provide trusted scripts with capabilities you intend them to have.
@@ -169,7 +173,7 @@ a nonzero receiver handle. It carries up to four 64-bit arguments and
 at most one result. Integers, float64 bits and booleans are passed by
 value. Object and string handles refer to Go values retained for this run.
 This ABI is separate from arbitrary LLGo post-ABI IR and the scalar Step
-benchmarks. It does not implement variadic calls or multiple results.
+benchmarks. Variadic arguments use a typed slice. Multiple results are unsupported.
 
 ## 4.5 · Persistent and reentrant callbacks
 
@@ -181,14 +185,15 @@ if a callback is still suspended. Late calls after Close return zero.
 
 The host test above also calls a closure synchronously from the host,
 checks shared global storage, invokes it again after GC and exercises
-a simulated frame wait (Go sleep and GC). A host panic stops further
-host dispatch and appears in `module.Err()`. This is a host error boundary,
-not Go stack unwinding across the C++ interpreter.
+a simulated frame wait (Go sleep and GC). A nested Go procedure can recover its original panic token
+after the inner invocation returns from LLVM. Unhandled host panics are
+reported as errors. The interpreter cannot unwind arbitrary guest frames.
 
 Each closure captures up to four words and accepts up to two arguments.
-LLVMRunFunction drains its execution stack. For nested calls we lazily
-allocate another interpreter stack in the same Wasm instance, redirect
-its globals to the original storage and reuse it on later calls.
+LLVMRunFunction drains its execution stack. During a host call the
+patched interpreter parks that stack in a reusable slot and exposes
+an empty one for reentry. Calls share one LLVM module and one set of
+globals. Suspended calls can resume out of order.
 Memory grows with maximum nesting and the number of handles retained
 until Close. Only one live program per single-threaded worker is supported.
 
@@ -230,3 +235,82 @@ literal in the entry block of a void function may test a direct recover
 against nil. Panic payload access and unwinding across calls remain
 unsupported. A positioned error identifies unsupported SSA instructions.
 Use trusted input only. LLVM's interpreter can access the host's memory.
+
+## 4.7 · Script types in a linked browser host
+
+For large host packages use `chore/wasmimports -handles`. It writes a
+dependency prelude and replaces private, non-embedded fields with markers
+that preserve field positions and comparability. These types are for
+checking handle-based access. Their in-memory layout is unsuitable for
+unsafe operations or conversion to an equivalent struct.
+
+Run these steps on the desktop as part of the host build. Include embedded
+types and struct fields in the host registry. The browser receives the
+host, loader and matching metadata once. Keep the same registry when
+replaying a saved module.
+
+```sh
+go run ../../../chore/wasmimports -handles -o build/imports.zip ../../../interp/testdata/lli/api
+wasm-opt build/host.wasm --simplify-locals --reorder-locals -o build/browser.wasm
+```
+
+The final Binaryen passes reduce stack pressure during recursive AST
+walks in V8. Use the matching LLGo Binaryen. The `llgo.lli` build also
+allocates a larger fiber stack on memory32. Enable `llgo.wasm.fibercache`
+to reuse those stacks between callbacks.
+
+`interp/testdata/lli/classes.go` demonstrates a script type embedding a
+host base and satisfying an interface with a private method. The host
+invokes the script, clones the object using reflection, forces GC and
+checks independent state. A stale callback must stay inactive on reload.
+The test also checks recovery of a host control-flow panic.
+
+This is an experiment for trusted modules in the LLGo wasm32 ABI.
+
+- The first field must embed a registered host struct to expose a script
+  object to Go. The bridge promotes the base methods at offset zero.
+  Script methods called from Go have a pointer receiver and no parameters
+  or results. Each live or retired method consumes one of 128 entry points
+  in that Wasm instance. Clones reuse their original method table.
+- Reflected fields support direct word-sized numeric fields, strings,
+  registered struct values and pointers to other script classes. Host
+  objects and escaping interpreter slots are retained until module close.
+  Long-running programs may keep growing in memory.
+- The interpreter is single-worker. Its callback and type ABI is
+  experimental. Rebuild saved modules after changing the ABI.
+
+### Full project check
+
+A local browser harness used an unchanged external game package, its
+`ispx.Init` entry point and an LLGo host with a generated registry of
+selected exports. Only the generic interpreter, generators and fixtures
+are in this repository. The harness and project files are local. This
+check does not change the external CLI or its default Web distribution.
+
+On an Apple M5 with Chrome 157 in the foreground, the four original
+scripts (29,087 bytes) generated 38,724 bytes of Go and 1,448,046 bytes
+of LLVM text. Desktop and browser IR matched byte for byte. The host
+was 83,883,208 bytes with a 91,384-byte imports archive. A second load
+used the saved text and game resources with zero scripts. Both runs
+loaded the engine and one host Wasm. No separate game Wasm was observed.
+
+| Input | initGame | Mixed sample | Game loop updates | Engine updates/s |
+| --- | ---: | ---: | ---: | ---: |
+| Source | 1,179.09 ms | 30.056 s | 11 (0.37/s) | 20.79 |
+| Saved IR | 5.34 ms | 31.362 s | 9 (0.29/s) | 20.28 |
+
+`initGame` measures project preparation before `startGame`. It excludes
+interpreter startup and time to first paint. The probe drew sand and
+water at a 90 FPS cap, checked both colors in the playfield and counted
+a key query executed once per main loop. Browser and engine ticks
+continued between script updates. These two short functional checks use
+live input. They do not establish a sustained rate or a speed difference
+between the two execution paths.
+
+Before growth retries, a request to expand from 1,090,912,256 to
+2,168,848,384 bytes exceeded the 2 GiB browser build limit and the host
+exited unexpectedly. With `llgo.lli` the allocator retries with smaller
+increments. Both runs reached the same failure and recovered. Peak
+observed host linear memory across these samples was 1,309,147,136 bytes.
+The fix does not address retention of live handles. Neither long-session
+stability nor 60 script updates per second has been achieved.

@@ -29,7 +29,7 @@ func TestRun(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	for name, src := range map[string]string{
 		"go.mod":         "module github.com/xgo-dev/llgo\n\ngo 1.23\n",
-		"interp/host.go": "package interp; func RegisterLLIFunc(string, any) {}",
+		"interp/host.go": "package interp; func RegisterLLIFunc(string, any) {}; func RegisterLLIType(string, any) {}",
 		"a/a_js_wasm.go": `//go:build demo
 
 package same
@@ -63,7 +63,7 @@ var Var = Read`,
 		return data
 	}
 	all := generate("", "./b", "./a", "./cmd", "unsafe", "./b")
-	if bytes.Count(all, []byte("interp.RegisterLLIFunc(")) != 3 || !bytes.Equal(all, generate("", "./a", "./b")) {
+	if !bytes.Contains(all, []byte("interp.RegisterLLIType(")) || bytes.Count(all, []byte("interp.RegisterLLIFunc(")) != 3 || !bytes.Equal(all, generate("", "./a", "./b")) {
 		t.Fatalf("unexpected registrations:\n%s", all)
 	}
 	cmd := exec.Command("go", "build", "-tags=demo", ".")

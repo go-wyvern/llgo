@@ -45,7 +45,7 @@ func (c *compiler) call(x *ssa.Call) {
 	if f.Name() == "init" {
 		return
 	}
-	if f.Signature.Results().Len() > 1 || f.Signature.Variadic() {
+	if f.Signature.Results().Len() > 1 {
 		c.fail("host signature %s", f.Signature)
 	}
 	if f.Signature.Results().Len() == 1 {
@@ -55,6 +55,9 @@ func (c *compiler) call(x *ssa.Call) {
 	recv := "0"
 	if f.Signature.Recv() != nil {
 		recv = c.value(args[0])
+		if _, ok := args[0].(*ssa.FieldAddr); ok {
+			recv = c.temp("load i64, ptr %s", c.address(args[0]))
+		}
 		args = args[1:]
 	} else {
 		name = fmt.Sprintf("%s.%s", f.Pkg.Pkg.Path(), name)

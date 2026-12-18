@@ -41,18 +41,17 @@ func gcGrowMemory(oldHeapEnd uintptr) uintptr {
 	if growth < 1<<20 {
 		growth = 1 << 20
 	}
-	if current > ^uintptr(0)-growth {
-		return oldHeapEnd
+	for growth != 0 {
+		if current <= ^uintptr(0)-growth {
+			required := current + growth
+			if required <= ^uintptr(0)-(wasmPageSize-1) &&
+				gcWasmGrowMemory(alignUp(required, wasmPageSize)) != 0 {
+				return alignDown(gcWasmMemorySize(), bytesPerBlock)
+			}
+		}
+		growth = retryWasmGrowth(growth)
 	}
-	required := current + growth
-	if required > ^uintptr(0)-(wasmPageSize-1) {
-		return oldHeapEnd
-	}
-	required = alignUp(required, wasmPageSize)
-	if gcWasmGrowMemory(required) == 0 {
-		return oldHeapEnd
-	}
-	return alignDown(gcWasmMemorySize(), bytesPerBlock)
+	return oldHeapEnd
 }
 
 func gcMarkReachable() {

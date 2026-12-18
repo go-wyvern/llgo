@@ -4,10 +4,11 @@ package main
 
 import (
 	_ "embed"
-	"github.com/xgo-dev/llgo/interp"
-	"github.com/xgo-dev/llgo/interp/testdata/lli/api"
 	"runtime"
 	"strings"
+
+	"github.com/xgo-dev/llgo/interp"
+	"github.com/xgo-dev/llgo/interp/testdata/lli/api"
 )
 
 //go:embed events.ll

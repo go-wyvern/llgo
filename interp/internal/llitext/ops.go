@@ -37,7 +37,11 @@ func (c *compiler) assign(v ssa.Value, value string) {
 
 func (c *compiler) unary(x *ssa.UnOp) {
 	if x.Op == token.MUL {
-		c.line("%%%s = load i64, ptr %s", x.Name(), c.address(x.X))
+		if c.localStruct(x.Type()) != nil {
+			c.snapshot(x, c.address(x.X))
+		} else {
+			c.line("%%%s = load i64, ptr %s", x.Name(), c.address(x.X))
+		}
 		return
 	}
 	a := c.value(x.X)
@@ -62,7 +66,20 @@ func (c *compiler) unary(x *ssa.UnOp) {
 
 func (c *compiler) convert(x *ssa.Convert) {
 	a, b := x.X.Type().Underlying(), x.Type().Underlying()
-	if !basicNumeric(a) || !basicNumeric(b) || a == types.Typ[types.Float64] {
+	if !basicNumeric(a) || !basicNumeric(b) {
+		c.fail("conversion %s to %s", a, b)
+	}
+	if a == types.Typ[types.Float64] && b == types.Typ[types.Int] {
+		val := c.temp("bitcast i64 %s to double", c.value(x.X))
+		// Avoid LLVM poison for non-finite and out-of-range operands.
+		lo := c.temp("fcmp oge double %s, 0xC3E0000000000000", val)
+		hi := c.temp("fcmp olt double %s, 0x43E0000000000000", val)
+		valid := c.temp("and i1 %s, %s", lo, hi)
+		safe := c.temp("select i1 %s, double %s, double 0.0", valid, val)
+		c.line("%%%s = fptosi double %s to i64", x.Name(), safe)
+		return
+	}
+	if a == types.Typ[types.Float64] {
 		c.fail("conversion %s to %s", a, b)
 	}
 	if b == types.Typ[types.Float64] {

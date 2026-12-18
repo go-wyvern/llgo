@@ -1,0 +1,25 @@
+--- Execution.cpp
++++ Execution.cpp
+@@ -2046,5 +2046,22 @@
+   // Special handling for external functions.
+   if (F->isDeclaration()) {
++    // LLGo: a host call may re-enter or suspend until a different call
++    // returns. Keep every suspended stack rooted across Asyncify and GC.
++    struct Slot {
++      decltype(ECStack) Stack;
++      Slot *Next = nullptr;
++      bool Busy = false;
++    };
++    static Slot First;
++    auto *S = &First;
++    while (S->Busy) {
++      if (!S->Next) S->Next = new Slot;
++      S = S->Next;
++    }
++    S->Busy = true;
++    S->Stack.swap(ECStack);
+     GenericValue Result = callExternalFunction (F, ArgVals);
++    S->Stack.swap(ECStack);
++    S->Busy = false;
+     // Simulate a 'ret' instruction of the appropriate type.
+     popStackAndReturnValueToCaller (F->getReturnType (), Result);

@@ -4,7 +4,7 @@ package interp
 
 import (
 	"errors"
-	"reflect"
+
 	"runtime"
 	"sync/atomic"
 	"unsafe"
@@ -30,14 +30,14 @@ func lliCString(p *byte) string {
 //export llgo_lli_dispatch
 func lliDispatch(argc uint32, name *byte, a, b, c, d, e uint64) uint64 {
 	s := currentLLI.Load()
-	if s == nil || s.err != nil {
+	if s == nil || (s.err != nil && argc != 6) {
 		return 0
 	}
 	switch argc {
 	case 2:
-		return s.hold(reflect.ValueOf(string(unsafe.Slice(name, int(a)))))
+		return s.literal(string(unsafe.Slice(name, int(a))))
 	case 5:
-		return s.hold(reflect.ValueOf(lliClosure{name: lliCString(name), captures: [4]uint64{a, b, c, d}}))
+		return s.closure(lliClosure{name: lliCString(name), captures: [4]uint64{a, b, c, d}})
 	case 6:
 		return s.invoke(lliCString(name), a, [4]uint64{b, c, d, e})
 	}
@@ -93,6 +93,7 @@ func (c *Context) StartLLI(ir []byte) (*LLIModule, error) {
 		return nil, errLLIBusy
 	}
 	s.dispose = func() { llivm.Unload(); currentLLI.CompareAndSwap(s, nil) }
+	s.installClasses()
 	m := &LLIModule{s: s}
 	ready := false
 	defer func() {

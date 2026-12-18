@@ -39,7 +39,7 @@ func main() {
 	dir := flag.String("dir", "", "working directory for Go package resolution")
 	tags := flag.String("tags", "", "comma-separated Go build tags")
 	pkg := flag.String("pkg", "main", "package name of the generated file")
-	only := flag.String("only", "", "comma-separated exported function names to include (default all)")
+	only := flag.String("only", "", "comma-separated exported function or struct names to include (default all)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "Usage: %s -o file [options] package...\n", flag.CommandLine.Name())
 		flag.PrintDefaults()
@@ -98,8 +98,22 @@ func run(out, dir, tags, pkg, only string, patterns []string) error {
 			if _, ok := selected[name]; len(selected) != 0 && !ok {
 				continue
 			}
-			fn, ok := scope.Lookup(name).(*types.Func)
-			if !ok || !fn.Exported() || fn.Signature().TypeParams().Len() != 0 {
+			isType := false
+			switch obj := scope.Lookup(name).(type) {
+			case *types.Func:
+				if !obj.Exported() || obj.Signature().TypeParams().Len() != 0 {
+					continue
+				}
+			case *types.TypeName:
+				n, ok := types.Unalias(obj.Type()).(*types.Named)
+				if !ok || !obj.Exported() || n.TypeParams().Len() != 0 || n.TypeArgs().Len() != 0 {
+					continue
+				}
+				if _, ok := n.Underlying().(*types.Struct); !ok {
+					continue
+				}
+				isType = true
+			default:
 				continue
 			}
 			if len(selected) != 0 {
@@ -113,16 +127,20 @@ func run(out, dir, tags, pkg, only string, patterns []string) error {
 					fmt.Fprintf(&imports, "%s %q\n", alias, p.PkgPath)
 				}
 			}
+			if isType {
+				fmt.Fprintf(&body, "interp.RegisterLLIType(%q, (*%s.%s)(nil))\n", p.PkgPath+"."+name, alias, name)
+				continue
+			}
 			fmt.Fprintf(&body, "interp.RegisterLLIFunc(%q, %s.%s)\n", p.PkgPath+"."+name, alias, name)
 		}
 	}
 	for name, found := range selected {
 		if !found {
-			return fmt.Errorf("no registerable function named %q", name)
+			return fmt.Errorf("no registerable function or struct named %q", name)
 		}
 	}
 	if body.Len() == 0 {
-		return fmt.Errorf("no exported non-generic functions to register")
+		return fmt.Errorf("no exported non-generic functions or structs to register")
 	}
 	imports.WriteString(")\n\nfunc init() {\n")
 	imports.Write(body.Bytes())

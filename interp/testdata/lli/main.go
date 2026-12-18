@@ -3,8 +3,9 @@
 package main
 
 import (
-	"github.com/xgo-dev/llgo/interp"
 	"syscall/js"
+
+	"github.com/xgo-dev/llgo/interp"
 )
 
 func main() {
@@ -26,5 +27,6 @@ func main() {
 	}
 	checkEvents(c)
 	checkSource(c)
+	checkClasses(c)
 	println("lli ok")
 }

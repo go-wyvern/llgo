@@ -1,4 +1,4 @@
-//go:build !llgo || !wasm || !llgo.wasm.emscripten.memory64
+//go:build !llgo || !wasm || (!llgo.wasm.emscripten.memory64 && !llgo.lli)
 
 package wasmcontext
 
