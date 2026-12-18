@@ -48,8 +48,10 @@ var ErrUnsupported = errors.New("interp: execution is unavailable on this target
 // Context configures new interpreters. Dir is the module and working directory.
 // Runner selects the native llgo-jit executable. RunContext, when non-nil,
 // controls RunInterp and RunIR. Target selects the CompileIR output (empty
-// for native, TargetJSWasm for browsers). Do not modify a Context during use.
+// for native, TargetJSWasm for a Wasm image, TargetLLI for LLVM text). Do not modify a Context during use.
 type Context struct {
+	// Imports provides type metadata for TargetLLI.
+	Imports        Imports
 	Mode           Mode
 	Target         string
 	Dir, Runner    string
@@ -176,6 +178,8 @@ func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
 	switch c.Target {
 	case "":
 		ir, err = c.compileIR(pkg)
+	case TargetLLI:
+		ir, err = c.CompileLLI(map[string][]byte{filename: pkg.source})
 	case TargetJSWasm:
 		ir, err = c.compileJSIR(pkg)
 	case TargetJSModule:
@@ -194,7 +198,7 @@ func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
 
 // RunIR runs a trusted image from CompileIR without loading the source.
 // Each run starts fresh with os.Args set to []string{"main.go"}. RunIR
-// leaves ir unchanged. On js/wasm, use an image built for TargetJSWasm.
+// leaves ir unchanged. On js/wasm, select the matching Target.
 // Browser execution runs trusted WebAssembly and its embedded JS factory
 // in the current JS realm. It cannot preempt synchronous code.
 func (c *Context) RunIR(ir []byte) (int, error) {

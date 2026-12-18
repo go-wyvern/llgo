@@ -25,5 +25,6 @@ func main() {
 		}
 	}
 	checkEvents(c)
+	checkSource(c)
 	println("lli ok")
 }

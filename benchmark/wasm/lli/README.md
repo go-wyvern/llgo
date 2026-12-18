@@ -191,3 +191,42 @@ allocate another interpreter stack in the same Wasm instance, redirect
 its globals to the original storage and reuse it on later calls.
 Memory grows with maximum nesting and the number of handles retained
 until Close. Only one live program per single-threaded worker is supported.
+
+## 4.6 · In-browser Go source to LLVM IR
+
+Use the host built above. Add the host package metadata when building
+source. Only the IR and matching host are needed to replay a saved program.
+
+```sh
+go run ../../../chore/wasmimports -o build/imports.zip ../../../interp/testdata/lli/api
+node run-host.cjs build build/host.bc build/imports.zip
+```
+
+```go
+ctx := interp.NewContext()
+ctx.Target = interp.TargetLLI
+imports, err := interp.ReadImports(bundle)
+if err != nil { return err }
+ctx.Imports = imports
+ir, err := ctx.CompileIR("main.go", source)
+if err != nil { return err }
+_, err = ctx.RunIR(ir)
+return err
+```
+
+The host prepares a trusted export-data archive once. Metadata enables
+type checking, while the linked function registry supplies implementations.
+Use `CompileLLI` for several selected Go files, or `CheckPackage` and
+`BuildSSA` to inspect a package. The browser can use the context as a
+`types.Importer`. No build service, Go subprocess or LLVM machine-code
+generator is required.
+
+This experimental lowering uses the Go SSA frontend and emits wasm32 LLVM
+text for the interpreter ABI. It supports scalar arithmetic, control flow,
+package init, imported calls, object methods, and closures. The test
+compiles an event subscription, recovers from a local panic, clears the
+imports, and runs the saved IR twice. A single zero-argument deferred
+literal in the entry block of a void function may test a direct recover
+against nil. Panic payload access and unwinding across calls remain
+unsupported. A positioned error identifies unsupported SSA instructions.
+Use trusted input only. LLVM's interpreter can access the host's memory.
