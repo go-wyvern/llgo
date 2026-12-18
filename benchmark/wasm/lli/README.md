@@ -166,7 +166,7 @@ limit the function set. Returned objects expose Go methods by reflection.
 No guest proxy package is generated. The function table is process-wide.
 Only provide trusted scripts with capabilities you intend them to have.
 
-Set `ctx.Target = interp.TargetLLI` and call `ctx.RunIR(data)` with trusted
+Call `ctx.Run(data)` with trusted
 wasm32 LLVM text or bitcode in the interpreter ABI. The entry is
 `i64 @main.main()`. A host call names a package function or a method on
 a nonzero receiver handle. It carries up to four 64-bit arguments and
@@ -181,7 +181,7 @@ Use `module, err := ctx.StartLLI(ir)` for a program that subscribes to
 events. The module retains closures and host handles after main returns.
 Stop event delivery before `module.Close()`. Close reports a busy module
 if a callback is still suspended. Late calls after Close return zero.
-`ctx.RunIR` is the one-shot form. It closes the module after main.
+`ctx.Run` is the one-shot form. It closes the module after main.
 
 The host test above also calls a closure synchronously from the host,
 checks shared global storage, invokes it again after GC and exercises
@@ -208,14 +208,13 @@ node run-host.cjs build build/host.bc build/imports.zip
 ```
 
 ```go
-ctx := interp.NewContext()
-ctx.Target = interp.TargetLLI
+ctx := interp.NewContext(interp.Interpreter)
 imports, err := interp.ReadImports(bundle)
 if err != nil { return err }
 ctx.Imports = imports
-ir, err := ctx.CompileIR("main.go", source)
+ir, err := ctx.Compile("main.go", source)
 if err != nil { return err }
-_, err = ctx.RunIR(ir)
+_, err = ctx.Run(ir)
 return err
 ```
 
@@ -314,3 +313,20 @@ increments. Both runs reached the same failure and recovered. Peak
 observed host linear memory across these samples was 1,309,147,136 bytes.
 The fix does not address retention of live handles. Neither long-session
 stability nor 60 script updates per second has been achieved.
+
+## 5.1 · Mixed replay
+
+Build the interpreter archive as in 4.4. Run this test from this directory
+with Node, LLVM, Emscripten and the LLGo version of Binaryen on PATH.
+
+```sh
+export LLGO_LLI_ARCHIVE="$PWD/build/liblli.a"
+go test -count=1 -run '^TestRunMixedImages$' -v ../../../interp
+```
+
+The test builds a single host with `llgo.lli,llgo.dylink`. It alternates
+LLVM text and a saved Wasm module twice, selecting the opposite compiler
+before every `Run`. Both must call the host successfully without changing
+the context settings. The host also compiles and replays a script class.
+The [mode table](../../../doc/design/wasm-modules.md#compile-once-and-replay)
+describes the available compilers and loaders.

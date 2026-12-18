@@ -40,7 +40,7 @@ func checkSource(c *interp.Context) {
 	if err != nil {
 		panic(err)
 	}
-	ir, err := c.CompileIR("game.go", []byte(program))
+	ir, err := c.Compile("game.go", []byte(program))
 	if err != nil {
 		panic(err)
 	}

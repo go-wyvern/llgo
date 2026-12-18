@@ -172,9 +172,10 @@ func run(ir []byte, mode string) {
 			panic(err)
 		}
 	}
-	code, err := c.RunIR(ir)
+	c.Mode = interp.Interpreter
+	code, err := c.Run(ir)
 	if strings.HasPrefix(mode, "event") && (a.stops != 2 || a.tick(a) != 0) {
-		panic(fmt.Sprintf("%s: cleanup count %d, RunIR error %v, output %q", mode, a.stops, err, out.String()))
+		panic(fmt.Sprintf("%s: cleanup count %d, Run error %v, output %q", mode, a.stops, err, out.String()))
 	}
 	switch mode {
 	case "linked":
@@ -223,5 +224,5 @@ func run(ir []byte, mode string) {
 			return
 		}
 	}
-	panic(fmt.Sprintf("RunIR(%s): status %d, %v, calls %d, output %q", mode, code, err, calls, out.String()))
+	panic(fmt.Sprintf("Run(%s): status %d, %v, calls %d, output %q", mode, code, err, calls, out.String()))
 }

@@ -57,16 +57,9 @@ func (m *Module) Close() {
 }
 
 // StartModule runs a trusted package and keeps it linked after main returns.
-// Use this instead of RunIR when the host retains callbacks from the script.
+// Use this instead of Run when the host retains callbacks from the script.
 // The caller owns the returned module and is responsible for calling Close.
 func (c *Context) StartModule(ir []byte) (module *Module, err error) {
-	if c.Target != TargetJSModule {
-		return nil, ErrUnsupported
-	}
-	if err := c.checkMode(); err != nil {
-		return nil, err
-	}
-
 	if err := c.runContext().Err(); err != nil {
 		return nil, err
 	}

@@ -83,7 +83,7 @@ func TestBrowserIR(t *testing.T) {
 	}, new(autoSpec)); err != nil {
 		t.Fatal(err)
 	}
-	ir, err := c.CompileIR("guest.go", []byte(`package main
+	ir, err := c.Compile("guest.go", []byte(`package main
 import ("fmt"; "os"; "time"; "example.org/engine/v4"; "example.org/auto/v2")
 var state int
 func main(){

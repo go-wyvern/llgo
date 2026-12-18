@@ -71,7 +71,7 @@ func Run(g Guest)`)})
 		panic(err)
 	}
 	c.Imports = interp.Imports{host.Types.Path(): host.Types}
-	ir, err := c.CompileIR("classes.go", []byte(`package main
+	ir, err := c.Compile("classes.go", []byte(`package main
 import "example.org/host"
 type Script struct { host.Base; count int }
 func (s *Script) Main() { s.count++; s.Set(s.count) }
@@ -80,9 +80,10 @@ func main() { host.Try(func(){host.Stop()}); s := new(Script); s.count = 39; hos
 		panic(err)
 	}
 	c.Imports = nil
+	c.Mode = interp.JIT
 	for range 2 {
 		old := previous
-		if _, err := c.RunIR(ir); err != nil {
+		if _, err := c.Run(ir); err != nil {
 			panic(err)
 		}
 		if previous == old {

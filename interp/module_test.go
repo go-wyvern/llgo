@@ -86,3 +86,45 @@ func runDynamic(t *testing.T, dir string) {
 		t.Fatalf("run: %v\n%s", err, out)
 	}
 }
+
+// A single browser host can replay both formats without selecting the
+// compiler that originally produced each one. See benchmark/wasm/lli for
+// how to build the optional LLVM interpreter archive.
+func TestRunMixedImages(t *testing.T) {
+	if os.Getenv("LLGO_LLI_ARCHIVE") == "" {
+		t.Skip("requires LLGO_LLI_ARCHIVE")
+	}
+	c, root := browserContext(t)
+	dir := t.TempDir()
+	conf := build.NewDefaultConf(build.ModeBuild)
+	conf.Goos, conf.Goarch = "js", "wasm"
+	conf.Tags = "llgo.lli,llgo.dylink,llgo.wasm.nocallers,llgo.wasm.fibercache"
+	conf.PCLNMode, conf.PCLNModeSet = build.PCLNNone, true
+	conf.OptLevel = optlevel.O1
+	conf.OutFile = filepath.Join(dir, "host.wasm")
+	if _, err := build.Build(build.Invocation{Dir: root, Args: []string{"./interp/testdata/lli"}, Config: conf}); err != nil {
+		t.Fatal(err)
+	}
+	host, err := os.ReadFile(conf.OutFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Dir, c.ModuleHost = root, host
+	c.Target, c.Mode = interp.TargetJSModule, interp.JIT
+	code, err := c.Compile("side.go", []byte(`package main
+import "github.com/xgo-dev/llgo/interp/testdata/lli/api"
+func main(){api.Send(42)}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "side.wasm")
+	if err := os.WriteFile(path, code, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "../benchmark/wasm/lli/run-host.cjs", dir, "testdata/lli/host.ll", "", path)
+	if out, err := cmd.CombinedOutput(); err != nil || !bytes.Contains(out, []byte("mixed ok")) || !bytes.Contains(out, []byte("lli ok")) {
+		t.Fatalf("mixed replay: %v\n%s", err, out)
+	}
+}

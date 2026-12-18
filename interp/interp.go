@@ -1,5 +1,5 @@
 // Package interp loads trusted single-file Go programs and runs them using
-// LLGo. Use CompileIR and RunIR for reusable images or LoadFile, NewInterp
+// LLGo. Use Compile and Run for reusable images or LoadFile, NewInterp
 // and RunInterp to manage an instance. Native guests run in a separate
 // process with the permissions of the caller.
 package interp
@@ -17,10 +17,20 @@ import (
 	"path/filepath"
 )
 
-// Mode holds compatibility hints used by callers of NewContext.
+// Mode combines a compilation strategy with optional compatibility hints.
+// Run always selects an execution backend from the saved program.
 type Mode uint
 
 const (
+	// Auto uses Target, defaulting to a native JIT image on the desktop
+	// and LLVM text on js/wasm.
+	Auto Mode = 0
+	// Interpreter emits wasm32 LLVM IR for an llgo.lli host.
+	Interpreter Mode = 1 << 16
+	// JIT builds a native JIT image on the desktop, or a dynamically
+	// linked Wasm module when targeting the browser.
+	JIT Mode = 1 << 17
+
 	// SupportMultipleInterp requests independent instances. LLGo always
 	// isolates instances, even when this bit is clear.
 	SupportMultipleInterp Mode = 1 << 8
@@ -29,8 +39,8 @@ const (
 	EnableCachedReg Mode = 1 << 14
 )
 
-// TargetJSWasm selects a browser image for CompileIR. Run the returned
-// bytes in a js/wasm host using RunIR.
+// TargetJSWasm selects a standalone browser image with an embedded
+// JavaScript factory in Auto mode.
 const TargetJSWasm = "js/wasm"
 
 // TargetJSModule builds a relocatable Go main package for a compatible
@@ -47,10 +57,11 @@ var ErrUnsupported = errors.New("interp: execution is unavailable on this target
 
 // Context configures new interpreters. Dir is the module and working directory.
 // Runner selects the native llgo-jit executable. RunContext, when non-nil,
-// controls RunInterp and RunIR. Target selects the CompileIR output (empty
-// for native, TargetJSWasm for a Wasm image, TargetLLI for LLVM text). Do not modify a Context during use.
+// controls execution. Compile checks for cancellation before starting.
+// Target selects a browser target for cross-compilation. Mode selects the
+// strategy. Do not modify a Context during use.
 type Context struct {
-	// Imports provides type metadata for TargetLLI.
+	// Imports provides type metadata for interpreted programs.
 	Imports        Imports
 	Mode           Mode
 	Target         string
@@ -150,8 +161,11 @@ type Interp struct {
 }
 
 func (c *Context) checkMode() error {
-	if unknown := c.Mode &^ (SupportMultipleInterp | EnableCachedReg); unknown != 0 {
+	if unknown := c.Mode &^ (Interpreter | JIT | SupportMultipleInterp | EnableCachedReg); unknown != 0 {
 		return fmt.Errorf("interp: unsupported mode bits %#x", unknown)
+	}
+	if c.Mode&(Interpreter|JIT) == Interpreter|JIT {
+		return errors.New("interp: Interpreter and JIT modes are mutually exclusive")
 	}
 	return nil
 }
@@ -163,10 +177,14 @@ func (c *Context) runContext() context.Context {
 	return context.Background()
 }
 
-// CompileIR compiles a Go main file without executing it. The returned bytes
-// form a target-specific executable image that can be saved and passed to
-// RunIR in another process. The caller owns the bytes.
+// CompileIR uses the original explicit Target selection.
+//
+// Deprecated: use Compile and Run for new code.
 func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
+	return c.compileTarget(c.Target, filename, source)
+}
+
+func (c *Context) compileTarget(target, filename string, source []byte) ([]byte, error) {
 	pkg, err := c.LoadFile(filename, source)
 	if err != nil {
 		return nil, err
@@ -175,7 +193,7 @@ func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
 		return nil, err
 	}
 	var ir []byte
-	switch c.Target {
+	switch target {
 	case "":
 		ir, err = c.compileIR(pkg)
 	case TargetLLI:
@@ -188,7 +206,7 @@ func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
 		}
 		ir, err = c.compileJSModule(pkg)
 	default:
-		return nil, fmt.Errorf("interp: unknown IR target %q", c.Target)
+		return nil, fmt.Errorf("interp: unknown IR target %q", target)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("interp: compile %s: %w", filename, err)
@@ -196,22 +214,14 @@ func (c *Context) CompileIR(filename string, source []byte) ([]byte, error) {
 	return ir, nil
 }
 
-// RunIR runs a trusted image from CompileIR without loading the source.
-// Each run starts fresh with os.Args set to []string{"main.go"}. RunIR
-// leaves ir unchanged. On js/wasm, select the matching Target.
-// Browser execution runs trusted WebAssembly and its embedded JS factory
-// in the current JS realm. It cannot preempt synchronous code.
+// RunIR runs a trusted image using the original explicit Target selection.
+//
+// Deprecated: use Run to select the backend from the image.
 func (c *Context) RunIR(ir []byte) (int, error) {
 	if err := c.checkMode(); err != nil {
 		return 2, err
 	}
-	if c.Target == TargetLLI {
-		return c.runLLI(ir)
-	}
-	if c.Target == TargetJSModule {
-		return c.runJSModule(ir)
-	}
-	return c.runIR(ir)
+	return c.runTarget(c.Target, ir)
 }
 
 // NewInterp compiles pkg without executing package initializers or main.
@@ -223,7 +233,10 @@ func (c *Context) NewInterp(pkg *Package) (*Interp, error) {
 		return nil, err
 	}
 	if c.Target != "" {
-		return nil, fmt.Errorf("interp: target %q requires CompileIR", c.Target)
+		return nil, fmt.Errorf("interp: target %q requires Compile or CompileIR", c.Target)
+	}
+	if c.Mode&Interpreter != 0 {
+		return nil, errors.New("interp: use Compile for Interpreter mode")
 	}
 	p, err := c.compile(pkg)
 	if err != nil {

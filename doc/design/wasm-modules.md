@@ -7,9 +7,9 @@ standard Go loader has a different runtime and ABI.
 
 On the development machine select `interp.TargetJSModule` on an
 `interp.Context`, set Dir to the module root and call
-`CompileIR("main.go", source)`. Save the returned bytes unchanged. Set the
-same target on the LLGo host and call `RunIR(bytes)`. This image is a Wasm
-dynamic library with a dylink.0 header, not LLVM bitcode or a JS factory.
+`Compile("main.go", source)`. Save the returned bytes unchanged. On the
+LLGo host, `Run(code)` recognizes this Wasm dynamic library by its binary
+header. The loader checks the `dylink.0` section before allocation.
 Build both parts with the same LLGo revision, dependencies and toolchain.
 The build uses Clang, wasm-ld and Binaryen with support for shared Asyncify
 globals.
@@ -21,6 +21,31 @@ allocates static data in scanned host storage, applies data relocations, and
 calls init and main via the table. JavaScript is involved at load time.
 The Go collector can see script globals and suspended Go frames. Keep one
 dynamic host per JS realm and finish all calls before the script returns.
+
+## Compile once and replay
+
+`ctx.Mode` selects the compilation strategy. On a development machine set
+`ctx.Target = interp.TargetJSModule` to target a browser. With this target,
+switching only `Mode` lets the same caller produce either kind of program.
+
+| Mode | Compile output for a browser | Host build tag for Run |
+| --- | --- | --- |
+| `interp.Interpreter` | LLVM text for the wasm32 interpreter ABI | `llgo.lli` |
+| `interp.JIT` | A dynamic Wasm module built on the development machine | `llgo.dylink` |
+| `interp.Auto` (zero) | Format selected by Target, defaulting to LLVM text inside js/wasm | Depends on the image |
+
+With an empty target on the desktop, Auto and JIT build a native LLGo
+JIT image. Auto with `TargetJSWasm` preserves the standalone browser
+image. In a browser the current compiler can generate interpreter IR.
+Requesting JIT compilation there returns `interp.ErrUnsupported`.
+
+`Run` uses only the bytes to choose a backend. It accepts trusted
+interpreter text and bitcode, dynamic Wasm, standalone browser images
+and native LLGo images. It does not compile source or try another
+backend on failure. A host built with both browser tags can run both
+IR and dynamic Wasm in the same session. Each format still needs its
+own compatible host symbols. See the [mixed replay test](../../benchmark/wasm/lli/README.md#51--mixed-replay).
+The older `CompileIR` and `RunIR` methods retain explicit Target selection.
 
 ## 3.8.1
 
@@ -61,7 +86,7 @@ Use `ctx.StartModule(ir)` on a dynamic LLGo host if a script registers
 callbacks that outlive its main function. The returned module retains the
 data and table slots. After the host has unsubscribed callbacks and stopped
 the script's goroutines, call `module.Close()`. Close is idempotent and does
-not cancel running Go code. `RunIR` is for the synchronous lifetime, including
+not cancel running Go code. `Run` is for the synchronous lifetime, including
 a main that owns an event loop. It releases the module on return.
 
 The host fixture runs GC after main returns and invokes the same captured
@@ -78,16 +103,16 @@ with imports and eliminates unused transitive metadata before codegen.
 This prevents reflect metadata for an embedded type from pulling every
 private implementation dependency into the script. Include packages that
 define public type aliases in the host's direct imports. The resulting
-module can be run with the usual `RunIR` API without source or a compiler.
+module can be run with the usual `Run` API without source or a compiler.
 
 ```go
-ctx := interp.NewContext()
+ctx := interp.NewContext(interp.JIT)
 ctx.Target = interp.TargetJSModule
 ctx.ModuleHost, err = os.ReadFile("host.wasm")
 if err != nil {
     return nil, err
 }
-return ctx.CompileIR("main.go", src)
+return ctx.Compile("main.go", src)
 ```
 
 The optional single-worker fiber cache now also supports matching custom
@@ -123,7 +148,7 @@ Debugger builds keep logical frames. Omit this tag when diagnosing an error.
 ## 3.8.7
 
 A release host exports `__llgo_module_nocallers`. When given that host,
-`CompileIR` uses the same caller policy and the dynamic runtime for the
+`Compile` uses the same caller policy and the dynamic runtime for the
 script. Without the marker, including when no host is supplied, the script
 keeps its previous instrumentation. Rebuild the host and the saved script
 together to use the new optimizations. For example, from a host package

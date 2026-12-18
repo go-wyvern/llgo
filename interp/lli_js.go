@@ -74,12 +74,6 @@ func (m *LLIModule) Err() error {
 // StartLLI runs main and keeps the interpreter available to event callbacks.
 // Call Close when the host no longer needs the module.
 func (c *Context) StartLLI(ir []byte) (*LLIModule, error) {
-	if c.Target != TargetLLI {
-		return nil, errors.New("interp: StartLLI requires TargetLLI")
-	}
-	if err := c.checkMode(); err != nil {
-		return nil, err
-	}
 	if len(ir) == 0 {
 		return nil, errors.New("interp: empty LLVM IR")
 	}

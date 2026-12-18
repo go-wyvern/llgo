@@ -27,3 +27,22 @@ func TestRunIRRejectsNativeAndCanceled(t *testing.T) {
 		t.Fatalf("compile in browser: %v", err)
 	}
 }
+
+func TestBrowserCompileStrategies(t *testing.T) {
+	c := interp.NewContext()
+	src := []byte("package main; func main(){}")
+	ir, err := c.Compile("main.go", src)
+	if err != nil || len(ir) == 0 {
+		t.Fatalf("auto: %d bytes, %v", len(ir), err)
+	}
+	c.Mode = interp.JIT
+	if code, err := c.Compile("main.go", src); code != nil || !errors.Is(err, interp.ErrUnsupported) {
+		t.Fatalf("unavailable JIT: %d bytes, %v", len(code), err)
+	}
+	// The standard Go WebAssembly test binary links neither LLGo backend.
+	for _, image := range [][]byte{ir, []byte("\x00asm\x01\x00\x00\x00")} {
+		if code, err := c.Run(image); code != 2 || !errors.Is(err, interp.ErrUnsupported) {
+			t.Fatalf("missing backend: %d, %v", code, err)
+		}
+	}
+}

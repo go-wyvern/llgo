@@ -24,27 +24,32 @@ func TestIRRelease(t *testing.T) {
 		if !bytes.HasPrefix(ir, []byte("LLGOIR01")) {
 			t.Fatal("expected an LLGo executable image")
 		}
-		ctx := interp.NewContext()
+		ctx := interp.NewContext(interp.Interpreter)
+		ctx.Target = interp.TargetLLI
 		var out bytes.Buffer
 		ctx.Runner, ctx.Stdout, ctx.Stderr = runner, &out, &out
 		for _, input := range []string{"A", "B"} {
+			if input == "B" {
+				// Invalid compilation options must not affect replay.
+				ctx.Mode, ctx.Target = interp.Interpreter|interp.JIT, "unknown"
+			}
 			out.Reset()
-			code, err := ctx.RunIR(ir)
+			code, err := ctx.Run(ir)
 			want := "init main.go\nrun 1 " + input + "\n"
 			if err != nil || code != 2 || out.String() != want {
-				t.Fatalf("RunIR: %d, %v, got %q, want %q", code, err, out.String(), want)
+				t.Fatalf("Run: %d, %v, got %q, want %q", code, err, out.String(), want)
 			}
 		}
 		canceled, cancel := context.WithCancel(t.Context())
 		ctx.RunContext = canceled
 		cancel()
-		if code, err := ctx.RunIR(ir); code != -1 || !errors.Is(err, context.Canceled) {
-			t.Fatalf("pre-canceled RunIR: %d, %v", code, err)
+		if code, err := ctx.Run(ir); code != -1 || !errors.Is(err, context.Canceled) {
+			t.Fatalf("pre-canceled Run: %d, %v", code, err)
 		}
 		ctx.RunContext = t.Context()
 		out.Reset()
 		ir[len(ir)-1] ^= 1
-		if _, err := ctx.RunIR(ir); err == nil || !strings.Contains(out.String(), "checksum") {
+		if _, err := ctx.Run(ir); err == nil || !strings.Contains(out.String(), "checksum") {
 			t.Fatalf("corrupt image: %v, %q", err, out.String())
 		}
 		return
@@ -81,12 +86,13 @@ func Next() int { count++; return count }
 `), 0644); err != nil {
 		t.Fatal(err)
 	}
-	ir, err := ctx.CompileIR("script.go", src)
+	ctx.Mode |= interp.JIT
+	ir, err := ctx.Compile("script.go", src)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != 0 {
-		t.Fatalf("guest ran during CompileIR: %q", out.String())
+		t.Fatalf("guest ran during Compile: %q", out.String())
 	}
 
 	// Leave only the saved image and runner in the release directory.

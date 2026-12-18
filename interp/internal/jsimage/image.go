@@ -31,6 +31,10 @@ func validate(wasm, factory []byte) error {
 // Decode performs full validation before any code is run.
 func HasHeader(image []byte) bool { return bytes.HasPrefix(image, []byte(magic)) }
 
+// HasNativeHeader identifies a native LLGo JIT image for dispatch. Only the
+// native loader can validate its metadata and checksum.
+func HasNativeHeader(image []byte) bool { return bytes.HasPrefix(image, []byte("LLGOIR01")) }
+
 // Encode copies the module and its matching factory into a single image.
 func Encode(wasm, factory []byte) ([]byte, error) {
 	if uint64(len(wasm)) > math.MaxUint32 || uint64(len(factory)) > math.MaxUint32 ||
@@ -52,7 +56,7 @@ func Encode(wasm, factory []byte) ([]byte, error) {
 
 // Decode verifies the image and returns slices backed by image.
 func Decode(image []byte) (wasm, factory []byte, err error) {
-	if bytes.HasPrefix(image, []byte("LLGOIR01")) {
+	if HasNativeHeader(image) {
 		return nil, nil, errors.New("llgo: native JIT image (LLGOIR01) cannot run on js/wasm")
 	}
 	if len(image) < headerSize+sha256.Size || !HasHeader(image) {
