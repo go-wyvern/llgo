@@ -385,3 +385,35 @@ Each load exercises a host object, a captured method receiver, GC and
 callbacks suspended across `WaitNextFrame`. It then checks the original
 LLVM interpreter path in the same instance. For the public API and
 lifetimes see [browser script modules](../../../doc/design/wasm-modules.md).
+
+## 5.5 · Large initializers and compiler memory
+
+The script frontend coalesces adjacent stores of the same boxed integer
+constant to successive slots of an array. A run of at least four uses
+one immutable handle and a small fill loop. A change of value, Go type,
+destination or basic block ends a run. The optimization is shared by
+the interpreter and the browser compiler.
+
+For a local 38,724-byte generated Go file, the same frontend and import
+bundle produced the following sizes before and after this change. The
+standalone LLVM/LLD probe includes a script marker in its input. The
+last column is the probe's linear memory capacity, excluding the host
+application and Asyncify.
+
+| Version | LLVM text | Wasm before Asyncify | Probe memory |
+| --- | ---: | ---: | ---: |
+| Original | 1,448,046 B | 203,328 B | 53,608,448 B |
+| With 60 fills | 228,393 B | 39,929 B | 20,447,232 B |
+
+A second issue affected compiler runs under GC pressure. LLVM and
+Binaryen may hold the only pointer to an allocation in a Wasm local.
+The single-worker `llgo.wasmcompiler` runtime roots C allocations until
+`free` and transfers that ownership across `realloc`. An unmatched C
+allocation therefore remains live. Ordinary Go allocation and hosts
+without the compiler retain the existing collection policy.
+
+Run `go test ./interp/internal/llitext -run Fill` for the 6,000-element
+case and boundaries. The static host test in 5.2 now expands its input
+with 100 generated functions to put pressure on the allocator across
+successive builds and a forced collection. Rebuild the compiler host
+when changing the runtime.

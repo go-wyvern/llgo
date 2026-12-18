@@ -34,6 +34,7 @@ type compiler struct {
 	fn            *ssa.Function
 	pos           token.Pos
 	serial        int
+	usesFill      bool
 	literals      map[string]string
 	defers        map[*ssa.Function]*deferredCall
 }
@@ -89,6 +90,9 @@ func Compile(pkg *ssa.Package) (ir []byte, err error) {
 	for _, f := range funcs {
 		c.function(f)
 		c.thunk(f)
+	}
+	if c.usesFill {
+		c.code.WriteString(fillWords)
 	}
 	return []byte(header + c.globals.String() + c.code.String()), nil
 }
@@ -166,7 +170,15 @@ func (c *compiler) function(f *ssa.Function) {
 			c.classes()
 			c.line("call i64 @\"main.init\"()")
 		}
-		for _, inst := range b.Instrs {
+		for i := 0; i < len(b.Instrs); {
+			inst := b.Instrs[i]
+			if _, ok := inst.(*ssa.IndexAddr); ok {
+				if n := c.fillRun(b.Instrs[i:]); n != 0 {
+					i += n
+					continue
+				}
+			}
+			i++
 			c.pos = inst.Pos()
 			if !c.pos.IsValid() {
 				c.pos = f.Pos()

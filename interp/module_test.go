@@ -5,6 +5,7 @@ package interp_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,10 +145,30 @@ func TestStaticWasmCompiler(t *testing.T) {
 	_, root := browserContext(t)
 	dir := t.TempDir()
 	buildMixedHost(t, root, dir, ",llgo.wasmcompiler")
+	// Exercise compiler allocations across collections. A small fixture
+	// alone can finish before a live C++ pointer held in a Wasm local
+	// would have become invisible to the conservative collector.
+	ir, err := os.ReadFile("../benchmark/wasm/browser-llvm/testdata/mix.ll")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input bytes.Buffer
+	input.Write(ir)
+	for i := 0; i < 100; i++ {
+		fmt.Fprintf(&input, "\ndefine i32 @step%d(i32 %%x) {\n", i)
+		for j := 0; j < 32; j++ {
+			fmt.Fprintf(&input, "  call i32 @main.Mix(i32 %%x, i32 %d)\n", j)
+		}
+		input.WriteString("  ret i32 %x\n}\n")
+	}
+	file := filepath.Join(dir, "large.ll")
+	if err := os.WriteFile(file, input.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "../benchmark/wasm/lli/run-host.cjs", dir,
-		"testdata/lli/host.ll", "", "", "../benchmark/wasm/browser-llvm/testdata/mix.ll")
+		"testdata/lli/host.ll", "", "", file)
 	out, err := cmd.CombinedOutput()
 	if err != nil || !bytes.Contains(out, []byte("1564431467\n11355432\ncompiler ok\njit compile ok\njit callbacks ok")) || !bytes.Contains(out, []byte("lli ok")) {
 		t.Fatalf("static Wasm compiler: %v\n%s", err, out)

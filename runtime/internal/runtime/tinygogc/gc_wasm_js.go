@@ -13,14 +13,14 @@ func wasmCalloc(nmemb, size uintptr) unsafe.Pointer {
 	if nmemb != 0 && totalSize/nmemb != size {
 		return nil
 	}
-	return Alloc(totalSize)
+	return wasmCAlloc(totalSize, 0)
 }
 
 func wasmMemalign(alignment, size uintptr) unsafe.Pointer {
 	if !wasmValidMemalign(alignment) {
 		return nil
 	}
-	return AllocAligned(size, alignment)
+	return wasmCAlloc(size, alignment)
 }
 
 func wasmValidMemalign(alignment uintptr) bool {
@@ -29,11 +29,12 @@ func wasmValidMemalign(alignment uintptr) bool {
 
 //export malloc
 func malloc(size uintptr) unsafe.Pointer {
-	return Alloc(size)
+	return wasmCAlloc(size, 0)
 }
 
 //export free
 func free(ptr unsafe.Pointer) {
+	wasmCFree(ptr)
 }
 
 //export calloc
@@ -51,7 +52,7 @@ func libcCalloc(nmemb, size uintptr) unsafe.Pointer {
 
 //export realloc
 func realloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
-	return Realloc(ptr, size)
+	return wasmCRealloc(ptr, size)
 }
 
 //export memalign
@@ -76,11 +77,12 @@ func posixMemalign(result *c.Ulong, alignment, size uintptr) int32 {
 
 //export emscripten_builtin_malloc
 func emscripten_builtin_malloc(size uintptr) unsafe.Pointer {
-	return Alloc(size)
+	return wasmCAlloc(size, 0)
 }
 
 //export emscripten_builtin_free
 func emscripten_builtin_free(ptr unsafe.Pointer) {
+	wasmCFree(ptr)
 }
 
 //export emscripten_builtin_calloc
@@ -90,7 +92,7 @@ func emscripten_builtin_calloc(nmemb, size uintptr) unsafe.Pointer {
 
 //export emscripten_builtin_realloc
 func emscripten_builtin_realloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
-	return Realloc(ptr, size)
+	return wasmCRealloc(ptr, size)
 }
 
 //export emscripten_builtin_memalign
