@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/xgo-dev/llgo/internal/build"
+	"github.com/xgo-dev/llgo/internal/optlevel"
 	"github.com/xgo-dev/llvm"
 )
 
@@ -16,12 +17,13 @@ const entry = "main.Step"
 func main() {
 	out := flag.String("out", "step", "output prefix for .ll and .bc")
 	wasm := flag.Bool("wasm", false, "emit browser IR instead of running on this machine")
+	opt := flag.Bool("O2", false, "optimize the kernel before saving both IR forms")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: lli [-wasm] [-out prefix] ./path/to/kernel")
+		fmt.Fprintln(os.Stderr, "usage: lli [-wasm] [-O2] [-out prefix] ./path/to/kernel")
 		os.Exit(2)
 	}
-	if err := generate(flag.Arg(0), *out, *wasm); err != nil {
+	if err := generate(flag.Arg(0), *out, *wasm, *opt); err != nil {
 		fail(err)
 	}
 	if !*wasm {
@@ -37,10 +39,13 @@ func main() {
 
 func fail(err error) { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
 
-func generate(pkg, prefix string, wasm bool) error {
+func generate(pkg, prefix string, wasm, optimize bool) error {
 	cfg := build.NewDefaultConf(build.ModeGen)
 	cfg.ForceRebuild = true
 	cfg.GenLL = true
+	if optimize {
+		cfg.OptLevel = optlevel.O2
+	}
 	cfg.PCLNMode, cfg.PCLNModeSet = build.PCLNNone, true
 	if wasm {
 		cfg.Goos, cfg.Goarch = "js", "wasm"
@@ -69,7 +74,11 @@ func generate(pkg, prefix string, wasm bool) error {
 	}
 	opts := llvm.NewPassBuilderOptions()
 	defer opts.Dispose()
-	if err := m.RunPasses("globaldce,strip-dead-prototypes,verify", llvm.TargetMachine{}, opts); err != nil {
+	passes := "globaldce,"
+	if optimize {
+		passes += "default<O2>,"
+	}
+	if err := m.RunPasses(passes+"strip-dead-prototypes,verify", llvm.TargetMachine{}, opts); err != nil {
 		return err
 	}
 	if err := check(m); err != nil {

@@ -56,3 +56,82 @@ use trusted fixtures. Verification cannot make arbitrary LLVM IR safe.
 The desktop producer used LLVM 23.1.3. Newer LLVM releases can emit IR
 the LLVM 20 reader does not recognize. Pin matching releases for other
 programs or verify each artifact with the actual reader.
+
+## 4.3 · Particle workloads
+
+After the 4.2 build, use the same Go toolchain for the LLGo generator and
+the isolated ixgo benchmark. Put matching LLVM `llc` and `wasm-ld` on PATH.
+
+```sh
+bash build-compare.sh
+node --test compare.test.mjs
+```
+
+Select [Compare](http://127.0.0.1:8140/lli/?compare) on the local page.
+The comparison loads the same Go file into ixgo 1.2.12 and LLGo. The LLGo
+compiler produces one optimized bitcode file per case. The interpreter reads
+that file. The compiled path lowers the identical bitcode with llc and links
+a standalone kernel. Chrome then compiles the resulting Wasm. This isolates
+steady-state execution from compilation and dynamic loading.
+
+Each path runs 16 warm-up and 64 measured inputs. The worker checks four
+reference answers and compares every other input against compiled Wasm.
+Times are in milliseconds. Compiled samples average 256 calls with the same
+seed for timer resolution. Each interpreted sample is one call. The reported
+percentiles use nearest ranks. The budget column counts samples above
+1000/60 ms.
+
+These synthetic workloads use an ordinary Go function with a single int32
+argument and result. Each call initializes a deterministic 50 × 30 board,
+advances the 48 × 28 interior in place from bottom to top and left to right,
+and hashes 30 padded rows. For seed 42, the board starts with 325 sand cells,
+337 water cells and 682 empty cells. A border occupies the other 156 cells.
+
+- The compact kernel compares density directly. It models lateral water flow,
+  diagonal sand slides and downward displacement. It omits the material lists,
+  gas diffusion and reaction checks.
+- The general kernel tests membership in packed lists, includes a simple gas
+  exchange and checks two eight-neighbor reaction stencils. This keeps the
+  extra work of a multi-material simulation even in a sand and water scene.
+  The helper functions are eligible for ordinary LLVM inlining.
+
+Both kernels use byte arrays, integer arithmetic and a deterministic random
+sequence. The 64-byte stride and masked indices let LLVM eliminate bounds
+failure paths. The board is private to one instance. Each call resets the
+active area and must run serially. The timings include seeding and checksum
+work that the original simulation does not repeat each frame. Neither kernel
+measures host calls, dynamic list values, scheduler, GC or rendering costs.
+Do not convert throughput directly to game FPS.
+
+| Seed | Compact | General |
+| ---: | ---: | ---: |
+| 0 | -396654692 | -508532640 |
+| 42 | 1382999673 | 189339461 |
+| 30746682 | -1017171869 | 1269130639 |
+| -1 | -939482626 | -677973574 |
+
+### Observations on Apple silicon, foreground Chrome 157
+
+| Workload | Compiled p50 / p95 | LLVM interpreter p50 / p95 | ixgo p50 / p95 |
+| --- | ---: | ---: | ---: |
+| Compact | 0.0051 / 0.0055 | 2.0 / 2.2 | 3.4 / 6.0 |
+| General | 0.0137 / 0.0145 | 12.8 / 13.0 | 16.5 / 32.0 |
+
+A separate local diagnostic used the original LLGo-generated inner particle
+loop from project 30746682 with the actual Go interface layout, boxed values,
+structure returns and by-value arguments. It used a 50 × 30 mixed scene,
+including the border, on a 100-cell stride. Static test functions supplied
+the list and numeric operations, deterministic randomness and a small pool
+for temporary boxes. The test omitted GC roots, scheduling, drawing and
+comment-only calls. The input and host are private and are not distributed
+with the two synthetic cases.
+
+The worker subtracted a matched setup and checksum control for each seed,
+discarded eight warm-ups and checked all 32 measured results against an
+independent integer implementation. The interpreter took **138.9 ms p50,
+145.0 ms p95** per update. All 32 samples exceeded the 16.67 ms frame budget.
+Compiled Wasm made from the same 54,444-byte bitcode with equivalent static
+host logic took **0.406 ms p50, 0.419 ms p95** (16 calls per sample). The
+simplified integer kernels understate the cost of interpreting LLGo's
+interface and method-call code. These figures describe one isolated update
+on one computer. They do not measure a running game's FPS.

@@ -8,10 +8,11 @@
 </style>
 <h1>LLGo · LLVM Interpreter</h1>
 <p>Loading LLGo bitcode and text IR in a browser worker.</p>
+<p><a href="?compare">Compare ixgo, LLVM interpretation and compiled Wasm</a> after building the comparison fixtures.</p>
 <pre id="result">Running…</pre>
 <script type="module">
   const out = document.querySelector("#result");
-  const worker = new Worker("worker.mjs", {type: "module"});
+  const worker = new Worker("worker.mjs" + location.search, {type: "module"});
   worker.onmessage = ({data}) => { out.textContent = JSON.stringify(data, null, 2); };
   worker.onerror = event => { out.textContent = event.message; };
 </script>

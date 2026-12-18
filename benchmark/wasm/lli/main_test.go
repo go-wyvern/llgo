@@ -9,7 +9,7 @@ import (
 
 func TestInterpreter(t *testing.T) {
 	prefix := filepath.Join(t.TempDir(), "step")
-	if err := generate("./testdata/smoke", prefix, false); err != nil {
+	if err := generate("./testdata/smoke", prefix, false, false); err != nil {
 		t.Fatal(err)
 	}
 	ir, err := os.ReadFile(prefix + ".ll")
@@ -37,5 +37,32 @@ func TestInterpreter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestParticleKernels(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		want [4]int32
+	}{
+		{"sand", [4]int32{-396654692, 1382999673, -1017171869, -939482626}},
+		{"materials", [4]int32{-508532640, 189339461, 1269130639, -677973574}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			prefix := filepath.Join(t.TempDir(), "kernel")
+			if err := generate("./testdata/"+tt.name, prefix, false, true); err != nil {
+				t.Fatal(err)
+			}
+			err := interpret(prefix+".bc", func(step func(int32) int32) {
+				for i, seed := range []int32{0, 42, 30746682, -1} {
+					if got := step(seed); got != tt.want[i] {
+						t.Fatalf("Step(%d) = %d, want %d", seed, got, tt.want[i])
+					}
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

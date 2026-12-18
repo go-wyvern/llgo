@@ -6,7 +6,12 @@ async function read(name) {
   return new Uint8Array(await response.arrayBuffer());
 }
 try {
-  postMessage({ status: "passed", smoke: await smoke(read) });
+  const report = { status: "passed", smoke: await smoke(read) };
+  if (new URL(location.href).searchParams.has("compare")) {
+    const { compare } = await import("./compare.mjs");
+    report.comparisonMs = await compare(read);
+  }
+  postMessage(report);
 } catch (error) {
   postMessage({ status: "failed", error: String(error) });
 }
