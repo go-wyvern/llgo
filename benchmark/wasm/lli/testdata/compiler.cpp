@@ -112,7 +112,7 @@ static unsigned definitions(LLVMModuleRef mod) {
 
 // The caller retains ownership of the module. Optimize it in place, then
 // pass the resulting PIC object to LLD without writing a temporary file.
-const char *llgo_compile_native(LLVMModuleRef mod, size_t *size, double *profile) {
+const char *llgo_compile_native(LLVMModuleRef mod, size_t *size, double *profile, unsigned level) {
     static std::string diagnostic;
     static LLVMTargetRef target;
     const char *triple = "wasm32-unknown-emscripten";
@@ -120,6 +120,16 @@ const char *llgo_compile_native(LLVMModuleRef mod, size_t *size, double *profile
     *size = 0;
     if (!mod)
         return "missing native LLGo module";
+    // All levels must drop unreachable metadata referring to private
+    // methods that are deliberately not exported by the runtime host.
+    static const char *pipelines[] = {
+        "globaldce,default<O0>", "globaldce,default<O1>", "globaldce,default<O2>"
+    };
+    static const LLVMCodeGenOptLevel levels[] = {
+        LLVMCodeGenLevelNone, LLVMCodeGenLevelLess, LLVMCodeGenLevelDefault
+    };
+    if (level > 2)
+        return "invalid Wasm optimization level";
     // Optional output layout matches llivm.Profile. Never retain Go pointers.
     double start = 0;
     if (profile) {
@@ -152,7 +162,7 @@ const char *llgo_compile_native(LLVMModuleRef mod, size_t *size, double *profile
     LLVMParseCommandLineOptions(3, args, "");
     const char *features = "+mutable-globals,+exception-handling,+multivalue,+reference-types";
     auto machine = LLVMCreateTargetMachine(target, triple, "generic", features,
-        LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelDefault);
+        levels[level], LLVMRelocPIC, LLVMCodeModelDefault);
     if (!machine)
         return "cannot create WebAssembly target machine";
     auto opts = LLVMCreatePassBuilderOptions();
@@ -160,7 +170,7 @@ const char *llgo_compile_native(LLVMModuleRef mod, size_t *size, double *profile
         profile[1] = emscripten_get_now() - start;
         start = emscripten_get_now();
     }
-    auto error = LLVMRunPasses(mod, "globaldce,default<O2>", machine, opts);
+    auto error = LLVMRunPasses(mod, pipelines[level], machine, opts);
     LLVMDisposePassBuilderOptions(opts);
     if (error) {
         char *text = LLVMGetErrorMessage(error);

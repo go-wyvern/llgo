@@ -83,13 +83,18 @@ func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
 		return nil, err
 	}
 	mark("ir")
+	level := uint32(2)
+	if value := exports.Get("optLevel"); value.Type() == js.TypeNumber {
+		level = uint32(value.Int())
+	}
 	stats := exports.Get("compileStats")
 	if stats.Type() != js.TypeObject {
-		return llivm.CompileModule(out, nil)
+		return llivm.CompileModule(out, nil, level)
 	}
 	var profile llivm.Profile
-	image, err := llivm.CompileModule(out, &profile)
+	image, err := llivm.CompileModule(out, &profile, level)
 	if err == nil {
+		stats.Set("optLevel", int(level))
 		stats.Set("functions", profile.Functions)
 		stats.Set("verifyMs", profile.VerifyMs)
 		stats.Set("optimizeMs", profile.OptimizeMs)

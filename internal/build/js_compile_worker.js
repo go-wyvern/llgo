@@ -5,7 +5,7 @@
     "use strict";
     const name = "llgo.compile";
 
-    globalThis.Go.compileInWorker = async function({loader, wasm, entry, args = [], signal, onProgress, profile = false, timeoutMs = 120000}) {
+    globalThis.Go.compileInWorker = async function({loader, wasm, entry, args = [], signal, onProgress, profile = false, optLevel, timeoutMs = 120000}) {
         signal?.throwIfAborted();
         const host = globalThis.__llgoDynamic;
         if (typeof host?.globals !== "string") throw new Error("LLGo: no active dynamic host");
@@ -16,11 +16,15 @@
         if (onProgress !== undefined && typeof onProgress !== "function") {
             throw new TypeError("LLGo: onProgress must be a function");
         }
+        if (optLevel !== undefined && ![0, 1, 2].includes(optLevel)) {
+            throw new TypeError("LLGo: optLevel must be 0, 1 or 2");
+        }
         const request = {wasm: new URL(wasm, location.href).href, entry, args,
             globals: host.globals, noRecover: host.noRecover};
         // Only the opt-in flag crosses the structured clone boundary.
         if (onProgress) request.progress = true;
         if (profile) request.profile = true;
+        if (optLevel !== undefined) request.optLevel = optLevel;
         const worker = new Worker(new URL(loader, location.href), {name});
         let timer, abort;
         try {
@@ -61,7 +65,7 @@
     if (typeof DedicatedWorkerGlobalScope === "undefined" ||
         !(globalThis instanceof DedicatedWorkerGlobalScope) || globalThis.name !== name) return;
 
-    async function compile({wasm, entry, args, globals, noRecover, progress, profile}) {
+    async function compile({wasm, entry, args, globals, noRecover, progress, profile, optLevel}) {
         if (entry in globalThis) throw new Error("LLGo: compiler entry already exists: " + entry);
         const response = await fetch(wasm);
         if (!response.ok) throw new Error("LLGo: compiler HTTP " + response.status);
@@ -81,6 +85,7 @@
             linker.globals = globals;
             linker.noRecover = noRecover;
             linker.publishModule = bytes => { image = bytes; count++; };
+            linker.optLevel = optLevel;
             let last;
             if (profile) linker.compileStats = {};
             if (progress || profile) {

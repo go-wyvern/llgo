@@ -65,7 +65,7 @@ function realm(name, publish) {
           assert.equal(linker.globals, globals);
           assert.equal(linker.noRecover, noRecover);
           assert.deepEqual(arg, options.args[0]);
-          return publish(() => linker.publishModule(image.slice()), linker.compileProgress, linker.compileStats);
+          return publish(() => linker.publishModule(image.slice()), linker.compileProgress, linker.compileStats, linker.optLevel);
         };
         return new Promise(() => {});
       }
@@ -140,9 +140,12 @@ const watchdog = setTimeout(() => { throw Error('unsettled compile'); }, 5000);
   assert.deepEqual(seen, ['ready','go','ssa','ir'].map(stage => [stage,1023.5]));
   assert.equal(client.stops, 1);
 
-  const profiled = compile({profile:true});
+  for (const optLevel of [-1, 3, 0.5, "1", null])
+    await assert.rejects(compile({optLevel}), /optLevel/);
+  const profiled = compile({profile:true, optLevel:0});
   const monitor = workers.at(-1);
-  const instrumented = realm('llgo.compile', (emit, mark, stats) => {
+  const instrumented = realm('llgo.compile', (emit, mark, stats, level) => {
+    assert.equal(level, 0);
     mark('go');
     stats.functions = 9;
     emit();

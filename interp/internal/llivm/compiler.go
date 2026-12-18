@@ -21,7 +21,7 @@ func releaseWasm()
 func compileWasm(ir *byte, n uint32, size *uint32) *byte
 
 //go:linkname compileNative C.llgo_compile_native
-func compileNative(m unsafe.Pointer, size *uint32, profile *Profile) *byte
+func compileNative(m unsafe.Pointer, size *uint32, profile *Profile, level uint32) *byte
 
 //go:linkname now C.emscripten_get_now
 func now() float64
@@ -39,11 +39,11 @@ var compilerMu sync.Mutex
 // CompileModule takes ownership of the lowered program. Once LLD has
 // finished, its result is independent of the LLVM context. Release the
 // latter before Binaryen constructs a second in-memory representation.
-func CompileModule(pkg llssa.Package, profile *Profile) ([]byte, error) {
+func CompileModule(pkg llssa.Package, profile *Profile, level uint32) ([]byte, error) {
 	compilerMu.Lock()
 	defer compilerMu.Unlock()
 	var size uint32
-	p := compileNative(unsafe.Pointer(pkg.Module().C), &size, profile)
+	p := compileNative(unsafe.Pointer(pkg.Module().C), &size, profile, level)
 	var start float64
 	if profile != nil {
 		start = now()

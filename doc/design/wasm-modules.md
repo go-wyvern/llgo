@@ -373,6 +373,13 @@ async function compile(files, signal) {
   `image.byteLength` for the final size. Worker setup, counts, byte copies
   and message delivery can add wall time. Rebuild the compiler archive,
   compiler host and both loaders together when upgrading.
+* `optLevel` selects LLVM optimization and Wasm code generation for the
+  side module only. The default is `2`. Specify `0`, `1` or `2` as a number.
+  All levels run global dead-code elimination before the requested LLVM
+  pipeline so that unused host methods do not become unresolved imports.
+  They keep the same dynamic ABI and Asyncify handling. Profile a real
+  application before choosing a lower level. A faster optimizer can leave
+  more work for code generation, Asyncify and the running program.
 * The runtime loader supplies the target's global symbols and method
   facts. The compiler and runtime must agree on the package ABI. The
   worker does not receive the runtime memory, table or Go objects.

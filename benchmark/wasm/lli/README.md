@@ -760,3 +760,46 @@ the entire run. Each recorded 5,401 updates with no interval over
 33.33 ms. The cold row uses the first 30 seconds of the third run,
 with focus checked every second. It lost focus after 54.8 seconds.
 A separate 30-second cold run also lost focus and is excluded.
+
+## 5.12.1 and 5.12.2 · Profiling the browser compiler
+
+Rebuild the static compiler archive with `bash build-host.sh --with-compiler`,
+then rebuild the LLGo compiler host and runtime loader together. The C entry
+point and Go driver must agree on the profile layout. See the [worker
+API](../../../doc/design/wasm-modules.md#one-shot-browser-compiler-510).
+
+The example below assumes an active dynamic runtime. Supply the same
+`loader`, `wasm`, `entry` and `args` used by the application's build. Each
+call creates a new worker. Keep the host, package metadata and files fixed.
+
+```js
+async function compare(options) {
+    const rows = [];
+    for (const optLevel of [2, 1, 0]) {
+        const start = performance.now();
+        const {image, stats} = await Go.compileInWorker({
+            ...options, optLevel, profile: true, timeoutMs: 240000
+        });
+        rows.push({...stats, totalMs: performance.now() - start,
+                   imageBytes: image.length});
+    }
+    console.table(rows);
+}
+```
+
+Measure update frequency separately after loading each returned image.
+The application should be in the foreground, with the same input sequence
+and no other builds running. Compare both elapsed time and script updates.
+The per-pass times exclude worker startup and message transfer.
+
+The following initial smoke test used project 30746682, headless Chrome
+on arm64 macOS and a development build of the compiler with reduced
+optimization. Each row used an eight-second sand and water sample.
+Other builds were active on this machine. These timings verify the
+instrumentation under load. Do not use them to rank the levels.
+
+| Level | IR s | Opt s | Codegen s | Asyncify s | Worker s | Bytes | FPS | p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 21.92 | 0.73 | 35.06 | 78.52 | 140.73 | 3,548,254 | 41.92 | 24.86 |
+| 1 | 21.37 | 20.37 | 47.89 | 30.24 | 124.48 | 2,223,274 | 40.39 | 28.20 |
+| 2 | 11.33 | 27.74 | 27.38 | 30.99 | 100.28 | 2,213,976 | 49.49 | 24.22 |
