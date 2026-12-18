@@ -108,6 +108,29 @@ func TestPublishGoJSLoaderFrom(t *testing.T) {
 	}
 }
 
+func TestGoJSLoaderMethodFacts(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "targets"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "targets", goJSLoaderScriptName), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	conf := &Config{Mode: ModeBuild, BuildMode: BuildModeExe, Goos: "js", Goarch: "wasm", Tags: "llgo.dylink,llgo.wasmcompiler"}
+	ctx := &context{buildConf: conf, crossCompile: crosscompile.Export{WasmProvider: crosscompile.WasmProviderGoJS}}
+	driver := filepath.Join(root, "app.mjs")
+	if err := os.WriteFile(driver, []byte("factory"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishGoJSLoaderFrom(ctx, driver, false, root, "(p.A).X", "(*p.B).Y"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(goJSLoaderSidecar(driver))
+	if err != nil || !strings.Contains(string(b), `LLGoModule.llgoNoRecover = "(p.A).X\u0000(*p.B).Y";`) {
+		t.Fatalf("host method facts missing from loader: %v", err)
+	}
+}
+
 func TestPublishGoJSLoaderSharedAliasByWasmName(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "targets"), 0o755); err != nil {
@@ -424,9 +447,12 @@ function bundled(wasmName, id) {
 }
 const multi = vm.createContext({console, TextDecoder, TextEncoder, crypto:{getRandomValues(){}}, performance:{now(){return 0}}, URL});
 vm.runInContext(bundled('app.wasm', 'app'), multi);
+multi.LLGoModule.llgoNoRecover = "app.T.M";
 const firstGo = multi.Go;
 vm.runInContext(bundled('foo.wasm', 'foo'), multi);
 assert.equal(multi.Go, firstGo);
+assert.equal(vm.runInContext('new Go({ wasm: "app.wasm" })', multi)._hostNoRecover, 'app.T.M');
+assert.equal(vm.runInContext('new Go({ wasm: "foo.wasm" })', multi)._hostNoRecover, undefined);
 assert.equal(vm.runInContext('new Go()', multi).importObject.id, 'foo');
 assert.equal(vm.runInContext('new Go({ wasm: "app.wasm" })', multi).importObject.id, 'app');
 assert.equal(vm.runInContext('new Go({ wasm: "foo.wasm" })', multi).importObject.id, 'foo');

@@ -14,10 +14,12 @@
 #include "llvm/Support/FileOutputBuffer.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <vector>
+
 LLD_HAS_DRIVER(wasm)
 
 // Let LLD populate the final byte buffer directly, including relocations.
-static llvm::SmallString<0> output;
+static std::vector<char> output;
 
 namespace lld::wasm {
 class LinkedOutput final : public llvm::FileOutputBuffer {
@@ -40,6 +42,12 @@ std::unique_ptr<llvm::FileOutputBuffer> llgoOutputBuffer(uint64_t size) {
 } // namespace lld::wasm
 
 extern "C" {
+// The WASI and Emscripten libraries use different C++ ABIs. Release the
+// link buffer here, in the same translation unit that allocated it.
+void llgo_release_linked() {
+    std::vector<char>().swap(output);
+}
+
 const char *llgo_codegen(const char *ir, size_t len);
 const char *llgo_codegen_error();
 size_t llgo_codegen_size();
@@ -75,14 +83,16 @@ static const char *linkObject(const char *input, size_t len, bool native, size_t
     lld::CommonLinkerContext::destroy();
     object = nullptr;
     objectSize = 0;
-    if (!ok || output.empty())
+    if (!ok || output.empty()) {
+        llgo_release_linked();
         return diagnostics.empty() ? "LLD produced no output" : diagnostics.c_str();
+    }
     *size = output.size();
     return output.data();
 }
 
 // Return borrowed bytes and a nonzero size on success, or a diagnostic
-// and size zero on failure. The caller copies before the next invocation.
+// and size zero on failure. Asyncify consumes the successful result.
 const char *llgo_compile_wasm(const char *ir, size_t len, size_t *size) {
     *size = 0;
     const char *input = llgo_codegen(ir, len);

@@ -34,9 +34,11 @@ func (p *stackCache) take(size uintptr) stackPair {
 	return stackPair{}
 }
 
+// The aligned fiber size uniquely determines the Asyncify size. In the
+// compiler profile a 512 KiB fiber has a 1 MiB unwind buffer.
 func (p *stackCache) put(pair stackPair, size, asyncSize uintptr) bool {
-	if p.n == len(p.pairs) || size < defaultStackSize || size > 512<<10 && size != defaultStackSize ||
-		size%stackAlignment != 0 || size != asyncSize ||
+	if p.n == len(p.pairs) || size == 0 || size > 512<<10 && size != defaultStackSize ||
+		size%stackAlignment != 0 || asyncSize != asyncifyStackSize(size) ||
 		pair.stack == nil || pair.asyncify == nil {
 		return false
 	}

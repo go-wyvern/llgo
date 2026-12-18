@@ -63,6 +63,13 @@ func compileAndRun(c *interp.Context) {
 		panic(err)
 	}
 	checkFrontendImports(jit)
+	// Exercise the real loader contract, including builds that reused the
+	// host package archive. A declaration alone cannot prove this fact.
+	const add = "github.com/xgo-dev/llgo/interp/testdata/lli/api.(*Counter).Add"
+	facts := js.Global().Get("__llgoDynamic").Get("noRecover")
+	if facts.Type() != js.TypeString || !strings.Contains("\x00"+facts.String()+"\x00", "\x00"+add+"\x00") {
+		panic("missing host method facts")
+	}
 	if code, err := jit.Compile("bad.go", []byte("package main; func main() { missing() }")); err == nil || code != nil {
 		panic("invalid source accepted")
 	}

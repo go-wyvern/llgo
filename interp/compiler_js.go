@@ -4,18 +4,27 @@ package interp
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"syscall/js"
-	"unsafe"
 
 	"github.com/xgo-dev/llgo/interp/internal/jsnative"
 	"github.com/xgo-dev/llgo/interp/internal/llivm"
 	llssa "github.com/xgo-dev/llgo/ssa"
 )
 
+// Collect the frontend graphs after the lowering frame has returned and
+// disposed its LLVM context. Do this at the compile boundary, never when
+// loading a saved module or in the middle of a frame.
+func (c *Context) compileJSModule(pkg *Package) ([]byte, error) {
+	image, err := c.emitJSModule(pkg)
+	runtime.GC()
+	return image, err
+}
+
 // Native modules must use the same type descriptors, root chain and calling
 // convention as their host. Consult the live instance on every compilation.
-func (c *Context) compileJSModule(pkg *Package) ([]byte, error) {
+func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
 	checked, err := c.CheckPackage("main", map[string][]byte{pkg.filename: pkg.source})
 	if err != nil {
 		return nil, err
@@ -35,13 +44,20 @@ func (c *Context) compileJSModule(pkg *Package) ([]byte, error) {
 	if err := c.runContext().Err(); err != nil {
 		return nil, err
 	}
-	out, err := jsnative.Lower(input, checked.Syntax, c.Imports[llssa.PkgRuntime], globals)
+	var noRecover map[string]bool
+	if names := exports.Get("noRecover"); names.Type() == js.TypeString {
+		noRecover = make(map[string]bool)
+		for _, name := range strings.Split(names.String(), "\x00") {
+			noRecover[name] = true
+		}
+	}
+	out, err := jsnative.Lower(input, checked.Syntax, c.Imports[llssa.PkgRuntime], globals, noRecover)
 	if err != nil {
 		return nil, err
 	}
-	defer out.Prog.Dispose()
 	if err := c.runContext().Err(); err != nil {
+		out.Prog.Dispose()
 		return nil, err
 	}
-	return llivm.CompileModule(unsafe.Pointer(out.Module().C))
+	return llivm.CompileModule(out)
 }

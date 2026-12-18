@@ -102,6 +102,9 @@ type Options struct {
 	PGO *pgo.Profile
 	// DisableInlineBodyImports leaves cross-package inlining to the linker.
 	DisableInlineBodyImports bool
+	// HostNonRecoverMethods contains proven facts from the linked host.
+	// Missing facts keep imported methods conservatively recover-capable.
+	HostNonRecoverMethods map[string]bool
 	// PreloadedSyntax means all Program-side source metadata was collected
 	// before lowering and is now shared read-only by backend Programs.
 	PreloadedSyntax bool

@@ -23,7 +23,7 @@ var initialize sync.Once
 
 // Lower owns one LLVM context per compilation. The caller must dispose
 // the returned package's program after emitting the module.
-func Lower(pkg *ssa.Package, syntax []*ast.File, rt *types.Package, globals map[string]bool) (result llssa.Package, err error) {
+func Lower(pkg *ssa.Package, syntax []*ast.File, rt *types.Package, globals, noRecover map[string]bool) (result llssa.Package, err error) {
 	if rt == nil || rt.Path() != llssa.PkgRuntime || rt.Scope().Lookup("ptrtype") == nil {
 		return nil, fmt.Errorf("interp: missing LLGo runtime metadata, rebuild host imports with wasmimports -native")
 	}
@@ -47,7 +47,12 @@ func Lower(pkg *ssa.Package, syntax []*ast.File, rt *types.Package, globals map[
 	p.SetRuntime(rt)
 	p.SetPython(func() *types.Package { return nil })
 	p.TypeSizes(types.SizesFor("gc", "wasm"))
-	opts := cl.Options{DisableInlineBodyImports: true, ExportRename: true, ShadowStack: !globals["__llgo_module_nocallers"]}
+	opts := cl.Options{
+		HostNonRecoverMethods:    noRecover,
+		DisableInlineBodyImports: true,
+		ExportRename:             true,
+		ShadowStack:              !globals["__llgo_module_nocallers"],
+	}
 	r, _, err := cl.NewPackageExWithEmbedMetaOptions(p, nil, nil, nil, pkg, syntax, nil, false, opts)
 	if err != nil {
 		return nil, err

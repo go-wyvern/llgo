@@ -26,15 +26,21 @@ const (
 	stackAlignment           = uintptr(16)
 )
 
+// asyncifyStackSize must agree for fresh and reused fibers. An explicit
+// goroutine stack can be smaller than the profile's minimum unwind buffer.
+func asyncifyStackSize(stackSize uintptr) uintptr {
+	if stackSize < defaultAsyncifyStackSize {
+		return defaultAsyncifyStackSize
+	}
+	return stackSize
+}
+
 func allocStorage(stackSize uintptr, alloc func(uintptr) unsafe.Pointer, free func(unsafe.Pointer)) (stack unsafe.Pointer, normalizedStackSize uintptr, asyncifyStack unsafe.Pointer, asyncifySize uintptr, ok bool) {
 	if stackSize == 0 {
 		stackSize = defaultStackSize
 	}
 	stackSize = alignStackSize(stackSize)
-	asyncifySize = defaultAsyncifyStackSize
-	if stackSize > asyncifySize {
-		asyncifySize = stackSize
-	}
+	asyncifySize = asyncifyStackSize(stackSize)
 
 	stack = alloc(stackSize)
 	if stack == nil {

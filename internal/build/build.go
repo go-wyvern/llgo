@@ -2857,6 +2857,7 @@ func rewritePrebuiltFuncTab(ctx *context, out string, verbose bool) error {
 }
 
 type mainLinkPlan struct {
+	jsNoRecover          []string
 	runtimeSites         bool
 	outputPath           string
 	linkInputs           []string
@@ -2889,6 +2890,7 @@ type mainLinkPlan struct {
 // native test DAG is disabled when that mode is active, so its workers must
 // never dereference linkedOrder.
 type mainLinkPreparation struct {
+	jsNoRecover          []string
 	linkedOrder          []*aPackage
 	archiveInputs        []string
 	linkArgs             []string
@@ -3001,7 +3003,9 @@ func planMainLink(ctx *context, pkg *packages.Package, pkgs []*aPackage) (*mainL
 		archiveInputs = append(archiveInputs, rtLinkInputs...)
 	}
 
+	var jsNoRecover []string
 	if jsModuleHost(ctx.buildConf) {
+		compiler := slices.Contains(splitSourcePatchBuildTags(ctx.buildConf.Tags), "llgo.wasmcompiler")
 		// A direct import (including a blank import) makes that package part of
 		// the host ABI. A script links against the same packages and runtime.
 		names := []string{llssa.PkgRuntime, "runtime"}
@@ -3012,6 +3016,9 @@ func planMainLink(ctx *context, pkg *packages.Package, pkgs []*aPackage) (*mainL
 		for _, dep := range linkedOrder {
 			if dep.ArchiveFile != "" && slices.Contains(names, dep.Package.PkgPath) {
 				archives = append(archives, dep.ArchiveFile)
+				if compiler && pkg.Imports[dep.Package.PkgPath] != nil {
+					jsNoRecover = append(jsNoRecover, ctx.callerTracking.NonRecoverMethods(dep.SSA)...)
+				}
 			}
 		}
 		exports, err := jsModuleExports(archives, names)
@@ -3019,6 +3026,16 @@ func planMainLink(ctx *context, pkg *packages.Package, pkgs []*aPackage) (*mainL
 			return nil, err
 		}
 		linkArgs = append(linkArgs, exports...)
+		if len(jsNoRecover) > 0 {
+			visible := make(map[string]bool)
+			for _, flag := range exports {
+				if name, ok := strings.CutPrefix(flag, "--export="); ok {
+					visible[name] = true
+				}
+			}
+			jsNoRecover = slices.DeleteFunc(jsNoRecover, func(name string) bool { return !visible[name] })
+			slices.Sort(jsNoRecover)
+		}
 	}
 	linkArgs = deduplicateDispatchInlineCost(linkArgs)
 
@@ -3090,6 +3107,7 @@ func planMainLink(ctx *context, pkg *packages.Package, pkgs []*aPackage) (*mainL
 
 	return &mainLinkPreparation{
 		linkedOrder:          linkedOrder,
+		jsNoRecover:          jsNoRecover,
 		archiveInputs:        archiveInputs,
 		linkArgs:             linkArgs,
 		gen:                  gen,
@@ -3222,6 +3240,7 @@ func buildMainLink(ctx *context, pkg *packages.Package, preparation *mainLinkPre
 
 	return &mainLinkPlan{
 		runtimeSites:         shouldEmitRuntimeSites(ctx),
+		jsNoRecover:          preparation.jsNoRecover,
 		outputPath:           outputPath,
 		linkInputs:           linkInputs,
 		directWasmInputs:     directWasmInputs,
@@ -3287,7 +3306,7 @@ func executeMainLink(ctx *context, plan *mainLinkPlan, verbose bool) error {
 	if err := removeStaleEmscriptenGlue(ctx.buildConf, driverOut); err != nil {
 		return err
 	}
-	if err := publishGoJSLoader(ctx, driverOut, verbose); err != nil {
+	if err := publishGoJSLoader(ctx, driverOut, verbose, plan.jsNoRecover); err != nil {
 		return err
 	}
 	return publishEmscriptenBrowserHost(ctx, driverOut, verbose)

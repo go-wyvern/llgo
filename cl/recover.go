@@ -167,7 +167,41 @@ func (r *recoverFacts) functionUsesRecoverLocked(fn *ssa.Function) bool {
 	return uses
 }
 
+// NonRecoverMethods reports concrete methods whose host implementation
+// cannot directly recover. Never infer this from a missing dependency body.
+// Use the same analysis (including validated archive facts) as static calls.
+func (c *CallerTracking) NonRecoverMethods(pkg *ssa.Package) []string {
+	if c == nil || pkg == nil || pkg.Prog == nil {
+		return nil
+	}
+	var names []string
+	for _, member := range pkg.Members {
+		t, ok := member.(*ssa.Type)
+		if !ok {
+			continue
+		}
+		named, ok := t.Type().(*types.Named)
+		if !ok || named.Obj() != t.Object() || named.TypeParams().Len() != 0 {
+			continue
+		}
+		for i := 0; i < named.NumMethods(); i++ {
+			fn := pkg.Prog.FuncValue(named.Method(i))
+			if fn != nil && fn.Pkg == pkg && fn.Signature.TypeParams().Len() == 0 &&
+				!c.recoverAnalysis().needsRecoverScope(fn) {
+				names = append(names, pgoFuncName(fn))
+			}
+		}
+	}
+	return names
+}
+
 func (p *context) needsRecoverScope(fn *ssa.Function) bool {
+	// Only native host declarations may use this contract. Keep local bodies,
+	// synthetic wrappers and indirect calls on the ordinary path.
+	if len(p.options.HostNonRecoverMethods) != 0 && fn != nil && len(fn.Blocks) == 0 && fn.Pkg != nil &&
+		fn.Pkg != p.goPkg && fn.Signature.Recv() != nil && p.options.HostNonRecoverMethods[pgoFuncName(fn)] {
+		return false
+	}
 	return p.recoverAnalysis().needsRecoverScope(fn)
 }
 

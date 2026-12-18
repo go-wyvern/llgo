@@ -585,3 +585,96 @@ Very small Wasm stacks can still overflow. CPU sampling also found repeated
 allocator scans after C++ frees. Compiler C allocations now rewind the
 cursor only for the most recent run of blocks. Free holes are reusable at
 the next wrap. Other allocation modes keep their previous policy.
+
+## 5.9 · Browser compiler lifetime and saved module replay
+
+Rebuild `liblli-compiler.a` with `bash build-host.sh --with-compiler`,
+the LLGo driver, and the host and its JS loader. The compiler uses a new
+buffer release entry. The [memory and code generation notes](../../../doc/design/wasm-modules.md)
+describe the lifetime of the LLVM context and the per-host method facts.
+
+Use the same package set, runtime and ABI for both builds. In a host that
+guards its compiler imports with `llgo.wasmcompiler`, generate the same
+imports and registrations as in 5.8, then build from the host package.
+Use separate output directories, each with its own `wasm_exec.js`.
+Set `LLGO_LLI_ARCHIVE` to the absolute path of the rebuilt archive.
+
+```sh
+mkdir -p "$OUT/editor" "$OUT/replay"
+common=llgo.dylink,llgo.wasm.fibercache,llgo.wasm.nocallers
+GOOS=js GOARCH=wasm "$LLGO" build -tags="llgo.lli,llgo.wasmcompiler,$common" \
+    -pclntab=none -O3 -lto=full -goroutine-stack-size=512KB \
+    -o "$OUT/editor/ispx.wasm" .
+GOOS=js GOARCH=wasm "$LLGO" build -tags="$common" \
+    -pclntab=none -O3 -lto=full -goroutine-stack-size=512KB \
+    -o "$OUT/replay/ispx.wasm" .
+```
+
+The first host can compile source and replay saved modules. The second
+one can run native modules using `interp.Run` and omits the LLVM tools.
+Select one host and its matching loader at deployment. Test compatibility
+before reusing a module across profiles. The host package must expose
+the same symbols and method behavior for both tag sets.
+
+### Project 30746682
+
+Used the same unmodified external host revision `e5c727cb15be` as in 5.8,
+with a temporary Go workspace pointing at the LLGo and runtime checkouts.
+The compiler host was 118,074,237 bytes and the replay host 54,199,454
+bytes. The original base script still builds at `-O1`. The two commands
+above use the optimization flags from the earlier 3.8.8 replay tests.
+
+Chrome 157 on Apple M5 compiled all four original scripts in the page.
+The saved native module was 2,213,976 bytes with 816 imports, down from
+3,378,543 and 1,329 in 5.8. No offline transformation was applied.
+Removing the scripts from the ZIP and adding the captured `game.wasm`
+produced the replay input. The loader received the same bytes in each
+profile, SHA-256
+`2b603267924ea4286e4226a3c1403a9e5d382a92b2df534c19ff1ea56d3d2b6c`.
+The module imported the host memory and function table. The rendering
+engine remained separate.
+
+As in 5.8, verify sand and water pixels in the playfield, alternate live
+input for 30 seconds with a 90 FPS cap, and count the script's key check
+once per loop. The visible blank page ran at about 60 Hz. Read allocation
+and GC counters from the host at the end of each engine dispatch.
+These allocations include short-lived objects. Memory is linear capacity,
+not the live heap or process RSS. Preparation includes the file update and
+`ispx_build`, excluding initialization and `ispx_start`.
+
+| Host and input | Prep ms | Script FPS | Low sliding 1 s | p95 ms | Max ms | GC count | KiB/update | Capacity MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compiler, source | 35,847.34 | 58.96 | 27 | 17.10 | 562.35 | 1 | 355.00 | 2,048 |
+| Compiler, saved | 36.98 | 56.45 | 54 | 17.05 | 106.22 | 25 | 343.78 | 143.8 |
+| Replay, saved 1 | 8.36 | 60.02 | 59 | 17.51 | 24.19 | 19 | 348.19 | 140.1 |
+| Replay, saved 2 | 5.16 | 60.03 | 59 | 16.98 | 24.36 | 20 | 382.15 | 140.1 |
+| Replay, saved 3 | 8.29 | 60.02 | 59 | 16.98 | 24.04 | 19 | 345.28 | 140.1 |
+
+The three replay runs completed 5,403 updates in 90.018 seconds. Each full
+one-second bucket had at least 60 updates. The minimum sliding count was
+59. No gap exceeded 33.34 ms. These measurements match the earlier
+3.8.8 replay rate within the precision of the foreground scheduler.
+The strict target of 60 updates in every sliding second was missed.
+
+The compiler host still stalls. The source run had about 122 MiB of
+allocated heap blocks after preparation and one 544 ms engine update
+with a GC at 28.9 seconds into the sample. For saved input on that same
+host the median update containing a collection took 99.1 ms. These
+durations include application work. A second compilation after scoping
+loader metadata to the selected factory produced identical bytes but
+lost focus before measurement and was excluded. The saved module was
+verified again in the third replay. Keep source compilation and release
+replay separate when reporting performance.
+
+A separate idle-machine control used the unchanged base script with
+`-O1`. With the same image hash, source preparation took 35.68 seconds and
+averaged 53.33 updates/s. Saved preparation took 70.21 ms and averaged 50.75
+updates/s. Maximum frame gaps were 623.66 and 118.78 ms respectively.
+Earlier tests with other builds running had lower rates of 32–33/s.
+The fast replay results require selecting the replay host and release
+flags explicitly. No external project defaults were changed.
+
+To isolate stack reuse, a diagnostic run with the 5.8 module on a host
+with the stack fix reduced per-update allocation from 39,629 to 369 KiB
+and end-of-run capacity from 1,043 to 144 MiB. Other builds were running
+during the second sample. This is an allocation comparison only.

@@ -7,10 +7,15 @@ import (
 	"runtime"
 	"sync"
 	"unsafe"
+
+	llssa "github.com/xgo-dev/llgo/ssa"
 )
 
 //go:linkname asyncify C.llgo_asyncify
 func asyncify(wasm *byte, size *uint32) *byte
+
+//go:linkname releaseWasm C.llgo_release_wasm
+func releaseWasm()
 
 //go:linkname compileWasm C.llgo_compile_wasm
 func compileWasm(ir *byte, n uint32, size *uint32) *byte
@@ -20,18 +25,20 @@ func compileNative(m unsafe.Pointer, size *uint32) *byte
 
 var compilerMu sync.Mutex
 
-// CompileModule optimizes an owned LLVM module in place. The caller retains
-// ownership of the module. LLD and Binaryen reuse their output buffers.
-func CompileModule(m unsafe.Pointer) ([]byte, error) {
+// CompileModule takes ownership of the lowered program. Once LLD has
+// finished, its result is independent of the LLVM context. Release the
+// latter before Binaryen constructs a second in-memory representation.
+func CompileModule(pkg llssa.Package) ([]byte, error) {
 	compilerMu.Lock()
 	defer compilerMu.Unlock()
 	var size uint32
-	p := compileNative(m, &size)
+	p := compileNative(unsafe.Pointer(pkg.Module().C), &size)
+	pkg.Prog.Dispose()
 	return linkedBytes(p, size)
 }
 
 // CompileWasm emits a dylink side module from trusted, wasm32 LLGo IR.
-// The LLVM and LLD buffers are borrowed until the next call.
+// The returned bytes belong to the caller.
 func CompileWasm(ir []byte) ([]byte, error) {
 	if len(ir) == 0 {
 		return nil, errors.New("empty LLVM IR")
@@ -56,6 +63,7 @@ func linkedBytes(p *byte, size uint32) ([]byte, error) {
 		return nil, errors.New(string(unsafe.Slice(p, n)))
 	}
 	p = asyncify(p, &size)
+	defer releaseWasm()
 	if p == nil || size == 0 {
 		return nil, errors.New("interp: could not instrument Wasm for suspension")
 	}

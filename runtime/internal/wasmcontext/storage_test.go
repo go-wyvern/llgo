@@ -143,10 +143,10 @@ func TestStackCacheCustomSize(t *testing.T) {
 	var pool stackCache
 	pair := stackPair{unsafe.Pointer(new(byte)), unsafe.Pointer(new(byte))}
 	const size = 512 << 10
-	if !pool.put(pair, size, size) || pool.take(0) != (stackPair{}) || pool.take(size) != pair {
+	if !pool.put(pair, size, asyncifyStackSize(size)) || pool.take(0) != (stackPair{}) || pool.take(size) != pair {
 		t.Fatal("lost custom-sized stack or mixed sizes")
 	}
-	if pool.put(pair, 2*size, 2*size) || pool.put(pair, size, defaultStackSize) {
+	if pool.put(pair, 4*size, 4*size) || pool.put(pair, size, asyncifyStackSize(size)-stackAlignment) {
 		t.Fatal("accepted an oversized or mismatched pair")
 	}
 	if !pool.put(pair, defaultStackSize, defaultAsyncifyStackSize) || pool.take(0) != pair {
@@ -154,11 +154,34 @@ func TestStackCacheCustomSize(t *testing.T) {
 	}
 }
 
+func TestStackCacheSmallerFiber(t *testing.T) {
+	// Model a custom 512 KiB fiber on the 1 MiB compiler profile, also
+	// exercising the same ratio on the smaller native test profile.
+	const size = defaultStackSize / 2
+	stack, fiberSize, asyncify, unwindSize, ok := allocStorage(size, func(size uintptr) unsafe.Pointer {
+		return unsafe.Pointer(&make([]byte, size)[0])
+	}, func(unsafe.Pointer) {})
+	if !ok || fiberSize != size || unwindSize != defaultAsyncifyStackSize {
+		t.Fatalf("unexpected sizes %d/%d", fiberSize, unwindSize)
+	}
+	var pool stackCache
+	pair := stackPair{stack, asyncify}
+	if pool.put(pair, size, size) || pool.put(pair, 0, unwindSize) {
+		t.Fatal("accepted a truncated unwind buffer or zero-sized fiber")
+	}
+	if !pool.put(pair, size, unwindSize) || pool.take(0) != (stackPair{}) || pool.take(size) != pair {
+		t.Fatal("failed to reuse a smaller fiber with its full unwind buffer")
+	}
+	if asyncifyStackSize(size) != unwindSize {
+		t.Fatal("cached pair lost its unwind capacity")
+	}
+}
+
 func TestStackCacheMixedSizes(t *testing.T) {
 	var pool stackCache
 	a := stackPair{unsafe.Pointer(new(byte)), unsafe.Pointer(new(byte))}
 	b := stackPair{unsafe.Pointer(new(byte)), unsafe.Pointer(new(byte))}
-	if !pool.put(a, defaultStackSize, defaultStackSize) || !pool.put(b, 512<<10, 512<<10) {
+	if !pool.put(a, defaultStackSize, defaultStackSize) || !pool.put(b, 512<<10, asyncifyStackSize(512<<10)) {
 		t.Fatal("mixed-size stack cache rejected a pair")
 	}
 	if pool.take(0) != a || pool.take(0) != (stackPair{}) || pool.take(512<<10) != b || pool != (stackCache{}) {
@@ -171,7 +194,7 @@ func TestCachedStackScanExclusions(t *testing.T) {
 	stack := new([2]byte)
 	a := stackPair{unsafe.Pointer(&stack[0]), unsafe.Pointer(new(byte))}
 	b := stackPair{unsafe.Pointer(new(byte)), unsafe.Pointer(new(byte))}
-	if !cache.put(a, 512<<10, 512<<10) || !cache.put(b, defaultStackSize, defaultStackSize) {
+	if !cache.put(a, 512<<10, asyncifyStackSize(512<<10)) || !cache.put(b, defaultStackSize, defaultStackSize) {
 		t.Fatal("cache rejected a cleared stack pair")
 	}
 	if cache.contains(nil) || cache.contains(unsafe.Pointer(&stack[1])) || !cache.contains(a.stack) || !cache.contains(a.asyncify) {

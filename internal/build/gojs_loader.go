@@ -88,14 +88,14 @@ func goJSUniqueLoaderSidecar(output string) string {
 	return filepath.Join(filepath.Dir(output), base+"_wasm_exec.js")
 }
 
-func publishGoJSLoader(ctx *context, driverOutput string, verbose bool) error {
-	return publishGoJSLoaderFrom(ctx, driverOutput, verbose, env.LLGoROOT())
+func publishGoJSLoader(ctx *context, driverOutput string, verbose bool, methods []string) error {
+	return publishGoJSLoaderFrom(ctx, driverOutput, verbose, env.LLGoROOT(), methods...)
 }
 
 // publishGoJSLoaderFrom writes wasm_exec.js (factory + host) marked with the
 // wasm file name. The first program uses wasm_exec.js; a later program in the
 // same directory uses stem_wasm_exec.js.
-func publishGoJSLoaderFrom(ctx *context, driverOutput string, verbose bool, root string) error {
+func publishGoJSLoaderFrom(ctx *context, driverOutput string, verbose bool, root string, methods ...string) error {
 	if ctx == nil || !needsGoJSLoader(ctx.buildConf, &ctx.crossCompile, driverOutput) {
 		return nil
 	}
@@ -149,6 +149,10 @@ func publishGoJSLoaderFrom(ctx *context, driverOutput string, verbose bool, root
 	}
 	if jsModuleHost(ctx.buildConf) {
 		loader = append(loader, jsModuleLoader...)
+		if len(methods) > 0 {
+			names, _ := json.Marshal(strings.Join(methods, "\x00"))
+			loader = fmt.Appendf(loader, "\nglobalThis.LLGoModule.llgoNoRecover = %s;\n", names)
+		}
 	}
 	combined := combineGoJSExec(goJSWasmModuleName(ctx, driverOutput), factory, loader)
 	if err := writeFileAtomic(dest, combined); err != nil {

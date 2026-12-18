@@ -35,11 +35,13 @@ func TestLower(t *testing.T) {
 		"main.go": []byte(`package main
 import "` + api + `"
 import "sync/atomic"
-var box any
+type Wrapper struct{ *api.Counter }
+var box, promoted any
 func main() {
 	counter := api.New(40)
 	println(counter.Add(2))
- box = new(atomic.Pointer[api.Counter])
+	promoted = &Wrapper{counter}
+	box = new(atomic.Pointer[api.Counter])
 }`),
 	})
 	if err != nil {
@@ -49,10 +51,10 @@ func main() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := jsnative.Lower(pkg, checked.Syntax, nil, nil); err == nil {
+	if _, err := jsnative.Lower(pkg, checked.Syntax, nil, nil, nil); err == nil {
 		t.Fatal("missing runtime metadata accepted")
 	}
-	p, err := jsnative.Lower(pkg, checked.Syntax, imports[llssa.PkgRuntime], map[string]bool{"__llgo_module_nocallers": true})
+	p, err := jsnative.Lower(pkg, checked.Syntax, imports[llssa.PkgRuntime], map[string]bool{"__llgo_module_nocallers": true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +68,17 @@ func main() {
 		if !strings.Contains(ir, part) {
 			t.Errorf("missing %q in native IR", part)
 		}
+	}
+	if !strings.Contains(ir, "StartRecoverFrameAlias") {
+		t.Fatal("missing host facts must preserve promoted method aliases")
+	}
+	fast, err := jsnative.Lower(pkg, checked.Syntax, imports[llssa.PkgRuntime], map[string]bool{"__llgo_module_nocallers": true}, map[string]bool{api + ".(*Counter).Add": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fast.Prog.Dispose()
+	if strings.Contains(fast.Module().String(), "StartRecoverFrameAlias") {
+		t.Fatal("redundant recover alias for promoted method")
 	}
 	if strings.Contains(ir, "llgo_invoke") {
 		t.Error("unexpected interpreter bridge")

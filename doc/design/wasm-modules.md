@@ -286,3 +286,33 @@ them from the host before releasing a module's function table slots.
 that must outlive main, keep the handle from `StartModule` (Wasm) or
 `StartLLI` (IR), check `Err` after dispatch, unsubscribe and call `Close`.
 A suspended callback retains its table slots until it returns.
+
+### Compiler and game memory (5.9)
+
+Rebuild the compiler archive, the LLGo driver and the host together.
+For the single-worker browser JIT, the stages of `Compile` use the
+following lifetimes.
+
+* Dispose of the LLVM program once the linker has produced independent
+  bytes. Binaryen copies those bytes into its own input and returns the
+  linker's buffer to the allocator.
+* Optimize the instructions and branches introduced by Asyncify before
+  the final local cleanup. Copy the resulting module into Go memory and
+  release the output vector while the compiler lock is still held.
+* Run a collection after leaving the lowering frame. This makes dead
+  frontend storage available for reuse. The high-water mark of the
+  WebAssembly memory remains visible to the host. Loading an existing
+  image bypasses all of these steps.
+
+A compiler host supplies its loader with the exported symbols of known
+concrete methods that do not need a recover scope. This allows promoted
+method wrappers to use the same decision as a build with dependency
+bodies. Missing information keeps the original conservative behavior.
+Keep the loader, host and saved modules together. Regenerate modules
+when changing the host, including changes to its handling of `recover`.
+
+With `llgo.wasm.fibercache`, the aligned Fiber size determines the
+Asyncify buffer size. The latter must cover at least the profile default.
+For example, a 512 KiB Fiber in a compiler host uses a 1 MiB Asyncify
+buffer. Reuse restores both capacities. The 32-entry cache can retain
+48 MiB with that configuration or 64 MiB with the 1 MiB default.
