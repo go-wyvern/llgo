@@ -1463,7 +1463,8 @@ func (p *context) compileBlock(b llssa.Builder, block *ssa.BasicBlock, n int, do
 	isCgoCmacro := isCgoCmacro(fnName)
 	initializers := p.options.GuardedInitializers[block]
 	var initEnd llssa.BasicBlock
-	for i, instr := range instrs {
+	for i := 0; i < len(instrs); i++ {
+		instr := instrs[i]
 		if len(initializers) != 0 && instr == initializers[0].First {
 			body := fn.MakeBlock()
 			initEnd = fn.MakeBlock()
@@ -1520,6 +1521,9 @@ func (p *context) compileBlock(b llssa.Builder, block *ssa.BasicBlock, n int, do
 			}
 		} else {
 			p.compileInstr(b, instr)
+			if alloc, ok := instr.(*ssa.Alloc); ok && !doModInit {
+				i += p.compileArrayLiteral(b, alloc, instrs[i+1:])
+			}
 			if len(initializers) != 0 && instr == initializers[0].Store {
 				b.Jump(initEnd)
 				b.ContinueAt(initEnd)
