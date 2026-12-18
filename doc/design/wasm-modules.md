@@ -191,3 +191,12 @@ Run the following checks with the matching LLGo WebAssembly tools and Node:
 go test ./internal/build -run 'TestWasmGCSegmentBoundariesAndSweep|TestGoJSLoaderJavaScript'
 go test -count=1 ./interp -run '^TestDynamicModule$'
 ```
+
+## 3.8.9
+
+The [browser LLVM benchmark](../../benchmark/wasm/browser-llvm/README.md)
+compiles LLGo-generated LLVM IR and links a dynamic Wasm module inside a
+worker. Its optional LLGo host verifies the resulting bytes with `RunIR`.
+The benchmark compares Clang and a reusable libLLVM reactor, including cold
+and warm timings, transfer size and memory. It covers a non-suspending
+fixture. Browser compilation from Go source remains unsupported.

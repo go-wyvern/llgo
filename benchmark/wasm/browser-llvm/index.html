@@ -1,0 +1,96 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LLGo · Browser LLVM benchmark</title>
+<style>
+ body { font: 16px/1.55 system-ui; color: #18273b; max-width: 56rem; margin: 6vh auto; padding: 0 5vw; }
+ h1 { font-size: 2rem; letter-spacing: -.03em; }
+ button { color: white; background: #176255; border: 0; border-radius: .45rem; padding: .75em 1.5em; cursor: pointer; }
+ button:disabled { opacity: .6; } label { margin-left: 1rem; }
+ output { display: block; margin: 1.5em 0; white-space: pre-wrap; }
+ table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+ th,td { text-align: right; border-bottom: 1px solid #cbd6d9; padding: .55em; }
+ th:first-child,td:first-child { text-align: left; } pre { overflow: auto; font-size: .85rem; }
+</style>
+<h1>LLGo · Browser LLVM benchmark</h1>
+<p>Compile LLGo IR in a worker, link a dynamic Wasm module and check its output.
+The larger inputs repeat the same kernel with different constants.</p>
+<button id="start">Run benchmark</button>
+<label><input type="checkbox" id="host"> Verify with a local LLGo RunIR host</label>
+<label><input type="checkbox" id="lean"> Use libLLVM directly (optional)</label>
+<output id="status">Ready</output>
+<div style="overflow:auto"><table>
+<thead><tr><th>Kernels</th><th>IR bytes</th><th>First (ms)</th><th>Warm median (ms)</th><th>Module bytes</th></tr></thead>
+<tbody></tbody></table></div>
+<p>Times include code generation and linking. Linear memory capacity does not measure resident RAM.</p>
+<details><summary>Raw measurements</summary><pre></pre></details>
+<script type="module">
+const el = sel => document.querySelector(sel);
+const params = new URLSearchParams(location.search);
+const status = el("#status");
+const clock = () => performance.timeOrigin + performance.now();
+function invoke(url, type, input) {
+  const worker = new Worker(url, { type });
+  let timeout;
+  return new Promise((resolve, reject) => {
+    timeout = setTimeout(() => reject(Error("Worker timed out")), 180000);
+    worker.onerror = e => reject(Error(e.message || "Failed to load " + url));
+    worker.onmessage = ({ data }) => {
+      if (data.progress) status.textContent = data.progress;
+      else if (data.error) reject(Error(data.error));
+      else resolve(data);
+    };
+    worker.postMessage(input);
+  }).finally(() => {
+    clearTimeout(timeout);
+    worker.terminate();
+  });
+}
+function display({ rows, timings, assets, runIR }) {
+  const mib = n => (n / 1048576).toFixed(2);
+  const size = key => mib(assets.reduce((sum, a) => sum + a[key], 0));
+  status.textContent = [
+    "Verified · 1564431467" + (runIR ? " · RunIR passed" : ""),
+    "Toolchain · " + size("bytes") + " MiB raw / " + size("gzip") + " MiB gzip",
+    "Fetch and import · " + timings.load.toFixed(1) + " ms    WebAssembly.compile · " + timings.prepare.toFixed(1) + " ms",
+    "First verified result · " + timings.firstResult.toFixed(1) + " ms",
+    "Compiler / linker linear memory · " + ["codegen", "link"].map(k =>
+      mib(Math.max(...rows.flatMap(row => row.runs.map(s => s[k].capacity)))) + " MiB").join(" / "),
+  ].join("\n");
+  for (const { count, bytes, runs } of rows) {
+    const row = el("tbody").insertRow();
+    const times = runs.slice(1).map(s => s.ms).sort((a,b) => a-b);
+    const median = times.length ? times[(times.length-1)/2].toFixed(1) : "—";
+    for (const x of [count, bytes, runs[0].ms.toFixed(1), median, runs[0].link.bytes]) {
+      row.insertCell().textContent = x;
+    }
+  }
+}
+async function run() {
+  el("#start").disabled = el("#host").disabled = el("#lean").disabled = true;
+  el("tbody").replaceChildren();
+  const report = { browser: navigator.userAgent, start: clock(), focused: document.hasFocus() };
+  status.textContent = "Loading LLVM and LLD…";
+  try {
+    const once = params.has("once") ? Number(params.get("once")) : null;
+    const { image, ...results } = await invoke("./worker.mjs", "module", { lean: el("#lean").checked, once });
+    Object.assign(report, results, { compiled: clock() });
+    if (el("#host").checked) {
+      status.textContent = "Verifying the new module with interp.RunIR…";
+      report.runIR = await invoke("./runir.js", "classic", image);
+    }
+    display(report);
+  } catch (e) {
+    report.error = status.textContent = String(e);
+  } finally {
+    report.end = clock();
+    el("pre").textContent = JSON.stringify(report, null, 2);
+    el("#start").disabled = el("#host").disabled = el("#lean").disabled = false;
+    await fetch("/report", {method:"POST", body:JSON.stringify(report)});
+  }
+}
+el("#host").checked = params.has("runir");
+el("#lean").checked = params.has("lean");
+el("#start").onclick = run;
+if (params.has("auto")) setTimeout(run, 1200);
+</script>

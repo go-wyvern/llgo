@@ -1,0 +1,12 @@
+{
+  "name": "llgo-browser-llvm-benchmark",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test bench.test.mjs",
+    "start": "node serve.mjs"
+  },
+  "dependencies": {
+    "browsercc": "0.1.1"
+  }
+}
