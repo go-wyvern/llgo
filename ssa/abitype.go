@@ -751,6 +751,7 @@ func (b Builder) abiUncommonMethods(t types.Type, methods []*types.Selection) ll
 	n := len(methods)
 	fields := make([]llvm.Value, n)
 	typeName, _ := prog.abi.TypeName(t)
+	dynamic := prog.wasmHostGlobals != nil && b.Pkg.metaBuilder == nil && !prog.enableGoGlobalDCE
 	for i := 0; i < n; i++ {
 		m := methods[i]
 		obj := m.Obj().(*types.Func)
@@ -764,7 +765,9 @@ func (b Builder) abiUncommonMethods(t types.Type, methods []*types.Selection) ll
 		values = append(values, ifn)
 		values = append(values, tfn)
 		fields[i] = prog.constStructValue(ft, values)
-		if prog.target.usesWasmReflectBridges() {
+		// A dynamic side module has no static type registry. An expression
+		// type that is actually used is emitted by abiType at that use.
+		if prog.target.usesWasmReflectBridges() && !dynamic {
 			// Type.Method constructs a method-expression signature at runtime.
 			// Retain that descriptor with the method wrapper only when reflection
 			// can expose it.
@@ -889,6 +892,12 @@ func (b Builder) abiType(t types.Type) Expr {
 	pkg := b.Pkg
 	name, _ := prog.abi.TypeName(t)
 	g := pkg.VarOf(name)
+	if g == nil && prog.wasmHostGlobals[name] && pkg.metaBuilder == nil && !prog.enableGoGlobalDCE {
+		// The loader imports this exact descriptor from the host. Declare
+		// its common header instead of walking its entire type graph and
+		// generating bridges that would be discarded at link time.
+		g = pkg.doNewVar(name, prog.AbiTypePtr())
+	}
 	if g == nil {
 		if prog.patchType != nil {
 			t = prog.patchType(t)

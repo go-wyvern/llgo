@@ -222,14 +222,15 @@ func TestWasmMethodExpressionSignature(t *testing.T) {
 	}
 }
 
-func TestWasmReflectTypeDescriptorsCarryBridges(t *testing.T) {
-	Initialize(InitAllTargets | InitAllTargetInfos | InitAllTargetMCs)
-	prog := NewProgram(&Target{GOOS: "wasip1", GOARCH: "wasm", WasmProfile: "w32", WasmProvider: "wasi", WasmReflectBridges: true})
-	defer prog.Dispose()
+func setWasmReflectTestRuntime(t *testing.T, prog Program) {
+	t.Helper()
 	buildContext := build.Default
-	build.Default.GOOS = "wasip1"
+	build.Default.GOOS = prog.target.GOOS
 	build.Default.GOARCH = "wasm"
-	build.Default.BuildTags = []string{"llgo", "llgo.wasi_threads"}
+	build.Default.BuildTags = []string{"llgo"}
+	if prog.target.GOOS == "wasip1" {
+		build.Default.BuildTags = append(build.Default.BuildTags, "llgo.wasi_threads")
+	}
 	t.Cleanup(func() { build.Default = buildContext })
 	prog.SetRuntime(func() *types.Package {
 		pkg, err := importer.For("source", nil).Import(PkgRuntime)
@@ -238,6 +239,54 @@ func TestWasmReflectTypeDescriptorsCarryBridges(t *testing.T) {
 		}
 		return pkg
 	})
+}
+
+func TestWasmDynamicReflectDescriptors(t *testing.T) {
+	Initialize(InitAllTargets | InitAllTargetInfos | InitAllTargetMCs)
+	prog := NewProgram(&Target{GOOS: "js", GOARCH: "wasm", WasmProfile: "j32", WasmProvider: "gojs", WasmReflectBridges: true})
+	defer prog.Dispose()
+	setWasmReflectTestRuntime(t, prog)
+
+	host := types.NewSignatureType(nil, nil, nil, nil, nil, false)
+	hostName, _ := prog.abi.TypeName(host)
+	prog.SetWasmHostGlobals(map[string]bool{hostName: true})
+	pkg := prog.NewPackage("main", "main")
+	b := pkg.NewFunc("use", NoArgsNoRet, GoDecl).MakeBody(1)
+	defer b.Dispose()
+	b.abiType(host)
+	b.abiType(host)
+	if g := pkg.VarOf(hostName); g == nil || !g.impl.IsDeclaration() || len(pkg.wasmReflectBridges) != 0 {
+		t.Fatal("host descriptor was rebuilt locally")
+	}
+
+	goPkg := types.NewPackage("main", "main")
+	named := types.NewNamed(types.NewTypeName(token.NoPos, goPkg, "T", nil), types.NewStruct(nil, nil), nil)
+	recv := types.NewVar(token.NoPos, goPkg, "", named)
+	param := types.NewParam(token.NoPos, goPkg, "n", types.Typ[types.Int])
+	method := types.NewSignatureType(recv, nil, nil, types.NewTuple(param), nil, false)
+	named.AddMethod(types.NewFunc(token.NoPos, goPkg, "M", method))
+	expression := methodExprSignature(method)
+	name, _ := prog.abi.TypeName(expression)
+	b.abiType(named)
+	if pkg.VarOf(name) != nil || len(pkg.wasmReflectBridges) != 1 {
+		t.Fatal("expected only the receiver-free method bridge")
+	}
+	b.abiType(expression)
+	if g := pkg.VarOf(name); g == nil || g.impl.IsDeclaration() || len(pkg.wasmReflectBridges) != 2 {
+		t.Fatal("explicit expression descriptor missing")
+	}
+	b.Return()
+	b.EndBuild()
+	if err := llvm.VerifyModule(pkg.mod, llvm.ReturnStatusAction); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWasmReflectTypeDescriptorsCarryBridges(t *testing.T) {
+	Initialize(InitAllTargets | InitAllTargetInfos | InitAllTargetMCs)
+	prog := NewProgram(&Target{GOOS: "wasip1", GOARCH: "wasm", WasmProfile: "w32", WasmProvider: "wasi", WasmReflectBridges: true})
+	defer prog.Dispose()
+	setWasmReflectTestRuntime(t, prog)
 
 	goPkg := types.NewPackage("example.com/p", "p")
 	callback := types.NewSignatureType(nil, nil, nil,

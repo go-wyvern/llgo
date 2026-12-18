@@ -64,6 +64,7 @@ func lower(pkg *ssa.Package, syntax []*ast.File, rt *types.Package, globals, noR
 	p.EnableLogicalGoroutineLocality(true)
 	p.EnableCooperativeSafepoints(true)
 	p.SetRuntime(rt)
+	p.SetWasmHostGlobals(globals)
 	p.SetPython(func() *types.Package { return nil })
 	p.TypeSizes(types.SizesFor("gc", "wasm"))
 	opts := cl.Options{

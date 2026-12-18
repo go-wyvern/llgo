@@ -239,10 +239,11 @@ type aProgram struct {
 
 	printfTy *types.Signature
 
-	paramObjPtr_  *types.Var
-	packageSyntax *packageSyntaxData
-	localities    *localityInfos
-	abiSymbol     map[string]*AbiSymbol // abi symbol name => AbiSymbol
+	paramObjPtr_    *types.Var
+	packageSyntax   *packageSyntaxData
+	localities      *localityInfos
+	abiSymbol       map[string]*AbiSymbol // abi symbol name => AbiSymbol
+	wasmHostGlobals map[string]bool
 
 	ptrSize int
 
@@ -517,6 +518,15 @@ func (p Program) isNoInterfaceMethod(fn *types.Func) bool {
 	_, ok = p.packageSyntax.noInterface[FuncName(fn.Pkg(), fn.Name(), sig.Recv(), true)]
 	p.packageSyntax.mu.RUnlock()
 	return ok
+}
+
+// SetWasmHostGlobals supplies the globals exported by a dynamic JS host.
+// Call before lowering a side module. The map belongs to the caller and
+// must remain immutable for this program's lifetime.
+func (p Program) SetWasmHostGlobals(globals map[string]bool) {
+	if p.target.usesWasmReflectBridges() && p.target.effectiveGOOS() == "js" {
+		p.wasmHostGlobals = globals
+	}
 }
 
 // SetRuntime sets the runtime.
