@@ -1,6 +1,7 @@
 package interp
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 
 var lliFunctions sync.Map
 var lliTypes sync.Map
+var errLLIBusy = errors.New("interp: LLI is busy")
 
 // RegisterLLIType exposes a named host struct for embedding by interpreted
 // code. The sample must be a pointer to the type and may be nil.
@@ -235,6 +237,13 @@ type lliClosure struct {
 	captures [4]uint64
 }
 
+func (s *lliSession) status() error {
+	if s.running.Load() > 0 {
+		return errLLIBusy
+	}
+	return s.err
+}
+
 func (s *lliSession) enter() bool {
 	for {
 		n := s.running.Load()
@@ -262,8 +271,11 @@ func (s *lliSession) close() bool {
 		s.scalars = nil
 		s.classes = nil
 		s.slots = nil
+		s.callback = nil
+		s.pending = nil
 		if s.dispose != nil {
 			s.dispose()
+			s.dispose = nil
 		}
 	}
 	return s.running.Load() < 0

@@ -767,6 +767,11 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 	applyWindowsAMD64StackReserve(conf, &export)
 	export.LDFLAGS = append(export.LDFLAGS, wasmFinalLinkFlags(conf, &export)...)
 	export.LDFLAGS = append(export.LDFLAGS, goJSLoaderLinkFlags(conf, &export)...)
+	// The optional in-process Binaryen reader uses native C++ exceptions.
+	// Pass the driver flag separately from the LLVM archive linker argument.
+	if conf.Goos == "js" && conf.Goarch == "wasm" && slices.Contains(splitSourcePatchBuildTags(conf.Tags), "llgo.wasmcompiler") {
+		export.LDFLAGS = append(export.LDFLAGS, "-fwasm-exceptions")
+	}
 	if jsModuleHost(conf) {
 		export.CCFLAGS = append(slices.Clone(export.CCFLAGS), jsModuleSjLj)
 		export.LDFLAGS = jsModuleHostFlags(export.LDFLAGS)

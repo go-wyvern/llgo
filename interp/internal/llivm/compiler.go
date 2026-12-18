@@ -9,6 +9,9 @@ import (
 	"unsafe"
 )
 
+//go:linkname asyncify C.llgo_asyncify
+func asyncify(wasm *byte, size *uint32) *byte
+
 //go:linkname compileWasm C.llgo_compile_wasm
 func compileWasm(ir *byte, n uint32, size *uint32) *byte
 
@@ -34,6 +37,10 @@ func CompileWasm(ir []byte) ([]byte, error) {
 			n++
 		}
 		return nil, errors.New(string(unsafe.Slice(p, n)))
+	}
+	p = asyncify(p, &size)
+	if p == nil || size == 0 {
+		return nil, errors.New("interp: could not instrument Wasm for suspension")
 	}
 	return append([]byte(nil), unsafe.Slice(p, size)...), nil
 }

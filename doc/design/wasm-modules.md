@@ -31,7 +31,7 @@ switching only `Mode` lets the same caller produce either kind of program.
 | Mode | Compile output for a browser | Host build tag for Run |
 | --- | --- | --- |
 | `interp.Interpreter` | LLVM text for the wasm32 interpreter ABI | `llgo.lli` |
-| `interp.JIT` | A dynamic Wasm module | `llgo.dylink` |
+| `interp.JIT` | A dynamic Wasm module | `llgo.dylink` plus `llgo.lli` for the script ABI |
 | `interp.Auto` (zero) | Format selected by Target, defaulting to LLVM text inside js/wasm | Depends on the image |
 
 With an empty target on the desktop, Auto and JIT build a native LLGo
@@ -229,4 +229,44 @@ compiles LLGo-generated LLVM IR and links a dynamic Wasm module inside a
 worker. Its optional LLGo host verifies the resulting bytes with `RunIR`.
 The benchmark compares Clang and a reusable libLLVM reactor, including cold
 and warm timings, transfer size and memory. It covers a non-suspending
-fixture. Browser compilation from Go source remains unsupported.
+fixture. For later browser compilation from Go source, see section 5.4.
+
+## 5.4 · Browser script modules
+
+A host built with `llgo.lli,llgo.dylink,llgo.wasmcompiler` embeds the LLVM
+WebAssembly backend, the Wasm port of LLD and the Asyncify pass. See the
+[build and replay tests](../../benchmark/wasm/lli/README.md). The host can
+compile the supported Go script subset using its registered package types.
+For trusted scripts, the public calls are
+
+```go
+ctx := interp.NewContext(interp.JIT)
+ctx.Imports = imports
+code, err := ctx.Compile("main.go", src)
+if err != nil {
+    return err
+}
+_, err = ctx.Run(code)
+return err
+```
+
+`Compile` returns owned bytes. `Run` detects the format from these bytes.
+A script compiled with `interp.Interpreter` uses the LLVM interpreter in
+the host. A script compiled with `interp.JIT` is loaded as a dynamic Wasm
+module. It shares the host's memory, table, runtime, handles and Asyncify
+state. The browser's Wasm engine compiles the loaded module. There is no
+separate compiler instance. Store artifacts with the corresponding host
+and rebuild them when the host's ABI or registrations change.
+
+A `__llgo_script_v1` export distinguishes the script ABI from full LLGo
+packages. Its `main.main` performs initialization and returns an i64 word.
+Functions for closures accept four captures and two arguments, each one
+word. Imports `llgo_string`, `llgo_invoke` and `llgo_closure` use the same
+dispatcher as the interpreter. Both engines reserve a single active
+script session per worker. The loader resolves callbacks through the
+shared function table so a host call can suspend and resume in Wasm.
+
+`Run` closes the script when main returns. If a script installs callbacks
+that must outlive main, keep the handle from `StartModule` (Wasm) or
+`StartLLI` (IR), check `Err` after dispatch, unsubscribe and call `Close`.
+A suspended callback retains its table slots until it returns.

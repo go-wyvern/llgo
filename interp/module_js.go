@@ -35,7 +35,7 @@ func (c *Context) runJSModule(ir []byte) (int, error) {
 		return 2, err
 	}
 	m.Close()
-	return 0, nil
+	return m.Code, nil
 }
 
 // Module owns a dynamic package's globals and function table entries.
@@ -43,11 +43,32 @@ type Module struct {
 	handle js.Value
 	base   unsafe.Pointer
 	once   sync.Once
+	s      *lliSession
+	Code   int // exit code returned by a script main, zero for a regular package
 }
 
-// Close releases the module. First stop its goroutines, unsubscribe its event
-// handlers and wait for active callbacks to return. Close is idempotent.
+// Err reports an error raised by a script callback after main returned.
+func (m *Module) Err() error {
+	if m.s != nil {
+		return m.s.status()
+	}
+	return nil
+}
+
+// Close releases the module. First stop its goroutines and unsubscribe all
+// events. For script modules, active callbacks keep the module alive until
+// they return. For ordinary packages the caller must wait. Close is idempotent.
 func (m *Module) Close() {
+	if m.s != nil {
+		// A suspended callback still needs the table entries on rewind.
+		m.s.drain.Store(true)
+		m.s.close()
+		return
+	}
+	m.unload()
+}
+
+func (m *Module) unload() {
 	m.once.Do(func() {
 		m.handle.Call("close")
 		moduleRoots.Delete(m.base)
@@ -70,27 +91,29 @@ func (c *Context) StartModule(ir []byte) (module *Module, err error) {
 	const word = uint32(unsafe.Sizeof(unsafe.Pointer(nil)))
 	roots := make([]unsafe.Pointer, (info.Memory+info.MemoryAlign+word-1)/word)
 	base := unsafe.Pointer(&roots[0])
-	moduleRoots.Store(base, roots)
-	defer func() {
-		if module == nil {
-			moduleRoots.Delete(base)
-		}
-	}()
 	mask := uintptr(info.MemoryAlign - 1)
 	ptr := (uintptr(base) + mask) &^ mask
 	handle, err := loadModule(ir, info, ptr)
 	if err != nil {
 		return nil, err
 	}
+	moduleRoots.Store(base, roots)
+	m := &Module{base: base, handle: handle}
 	defer func() {
 		if module == nil {
-			handle.Call("close")
+			m.Close()
 		}
 	}()
-	entry := uintptr(handle.Get("entry").Int())
-	moduleCall(entry)
-	moduleCall(entry + 1)
-	return &Module{base: base, handle: handle}, nil
+	if callbacks := handle.Get("callbacks"); !callbacks.IsUndefined() {
+		if err := m.startScript(c, callbacks); err != nil {
+			return nil, err
+		}
+	} else {
+		entry := uintptr(handle.Get("entry").Int())
+		moduleCall(entry)
+		moduleCall(entry + 1)
+	}
+	return m, nil
 }
 
 func loadModule(ir []byte, info jsimage.ModuleLayout, ptr uintptr) (v js.Value, err error) {

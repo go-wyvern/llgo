@@ -4,7 +4,9 @@ package llivm
 
 import "unsafe"
 
-const LLGoPackage = "link: -Wl,--wrap=dlopen,$LLGO_LLI_ARCHIVE,-lc++,-lc++abi"
+// Keep the raw script ABI entry points when the dynamic host defines them.
+// Link directives belong here. LLGo skips Go initialization in C packages.
+const LLGoPackage = "link: -Wl,--wrap=dlopen,--export-if-defined=llgo_invoke,--export-if-defined=llgo_string,--export-if-defined=llgo_closure,$LLGO_LLI_ARCHIVE,-lc++,-lc++abi"
 
 //go:linkname Load C.llgo_lli_load
 func Load(data unsafe.Pointer, size uint32) int32

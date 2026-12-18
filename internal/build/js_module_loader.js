@@ -28,7 +28,13 @@ globalThis.Go.prototype._installDynamicModules = function(host) {
         // LLGo emits weak ODR descriptors in each object. Prefer the
         // host's canonical type address. Unmatched types and functions
         // belong to this instance and are fixed up after instantiation.
-        const local = new Set(WebAssembly.Module.exports(mod).map(e => e.name));
+        const exported = WebAssembly.Module.exports(mod);
+        const local = new Set(exported.map(e => e.name));
+        // Script modules have a word-returning main that calls its own init.
+        // Their callbacks use the same six-word ABI as the LLVM interpreter.
+        const script = local.has("__llgo_script_v1");
+        const entries = script ? exported.filter(e => e.kind === "function").map(e => e.name)
+                               : ["main.init", "main.main"];
         const pending = [];
         let functions = 0;
         for (const {module, name, kind} of WebAssembly.Module.imports(mod)) {
@@ -48,7 +54,7 @@ globalThis.Go.prototype._installDynamicModules = function(host) {
             else if (module === "GOT.func" && kind === "global") funcs[name] = address(functionIndex(value));
             else throw new Error("LLGo: unsupported module import " + module + "." + name);
         }
-        const size = count + 2 + functions;
+        const size = count + entries.length + functions;
         const match = free.findIndex(r => r.size >= size && !(r.base % align));
         const range = match >= 0 ? free.splice(match, 1)[0] :
             {base: Math.ceil(table.grow(size + align - 1) / align) * align, size};
@@ -60,7 +66,8 @@ globalThis.Go.prototype._installDynamicModules = function(host) {
             env.__memory_base = memoryBase;
             env.__table_base = range.base;
             const {exports} = new WebAssembly.Instance(mod, {env, "GOT.mem":data, "GOT.func":funcs});
-            let next = range.base + count + 2;
+            const entry = range.base + count;
+            let next = entry + entries.length;
             for (const {module, name, slot} of pending) {
                 if (module === "GOT.mem") slot.value = memoryBase + exports[name].value;
                 else {
@@ -69,10 +76,15 @@ globalThis.Go.prototype._installDynamicModules = function(host) {
                 }
             }
             exports.__wasm_apply_data_relocs?.();
-            const entry = range.base + count;
-            table.set(entry, exports["main.init"]);
-            table.set(entry + 1, exports["main.main"]);
-            return {entry, close};
+            const callbacks = script ? Object.create(null) : undefined;
+            for (const [i, name] of entries.entries()) {
+                const fn = exports[name];
+                if (typeof fn !== "function") throw new Error("LLGo: missing module entry " + name);
+                table.set(entry + i, fn);
+                if (script) callbacks[name] = entry + i;
+            }
+            if (script && !callbacks["main.main"]) throw new Error("LLGo: missing script main");
+            return {entry, callbacks, close};
         } catch (err) {
             close();
             throw err;

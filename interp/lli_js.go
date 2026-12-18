@@ -4,7 +4,6 @@ package interp
 
 import (
 	"errors"
-
 	"runtime"
 	"sync/atomic"
 	"unsafe"
@@ -12,8 +11,8 @@ import (
 	"github.com/xgo-dev/llgo/interp/internal/llivm"
 )
 
-// LLVM's external function callbacks are process-wide, so only one instance
-// may own them in this worker.
+// Both engines share the external function dispatcher and reflected methods.
+// Only one live script may own them in this worker.
 var currentLLI atomic.Pointer[lliSession]
 
 func lliCString(p *byte) string {
@@ -52,8 +51,6 @@ type LLIModule struct {
 	Code int
 }
 
-var errLLIBusy = errors.New("interp: LLI is busy")
-
 // Close releases the interpreter. It may be retried after a suspended
 // callback finishes. Any later delivery to an old callback returns zero.
 func (m *LLIModule) Close() error {
@@ -65,10 +62,21 @@ func (m *LLIModule) Close() error {
 
 // Err reports an error raised during a callback.
 func (m *LLIModule) Err() error {
-	if m.s.running.Load() > 0 {
-		return errLLIBusy
+	return m.s.status()
+}
+
+func newLLISession(dispose func()) (*lliSession, error) {
+	s := new(lliSession)
+	s.running.Store(1)
+	if !currentLLI.CompareAndSwap(nil, s) {
+		return nil, errLLIBusy
 	}
-	return m.s.err
+	s.dispose = func() {
+		dispose()
+		currentLLI.CompareAndSwap(s, nil)
+	}
+	s.installClasses()
+	return s, nil
 }
 
 // StartLLI runs main and keeps the interpreter available to event callbacks.
@@ -81,13 +89,10 @@ func (c *Context) StartLLI(ir []byte) (*LLIModule, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s := new(lliSession)
-	s.running.Store(1)
-	if !currentLLI.CompareAndSwap(nil, s) {
-		return nil, errLLIBusy
+	s, err := newLLISession(func() { llivm.Unload() })
+	if err != nil {
+		return nil, err
 	}
-	s.dispose = func() { llivm.Unload(); currentLLI.CompareAndSwap(s, nil) }
-	s.installClasses()
 	m := &LLIModule{s: s}
 	ready := false
 	defer func() {

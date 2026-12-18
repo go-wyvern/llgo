@@ -10,6 +10,7 @@ import (
 
 	"github.com/xgo-dev/llgo/interp"
 	"github.com/xgo-dev/llgo/interp/internal/llivm"
+	"github.com/xgo-dev/llgo/interp/testdata/lli/api"
 )
 
 func init() {
@@ -68,4 +69,41 @@ func compileAndRun(c *interp.Context) {
 		panic("JIT did not produce a script module")
 	}
 	println("jit compile ok")
+	if exit, err := c.Run(code); err != nil || exit != 0 {
+		panic("empty script failed")
+	}
+	const path = "github.com/xgo-dev/llgo/interp/testdata/lli/api"
+	pkg, err := jit.CheckPackage(path, map[string][]byte{"api.go": []byte(`package api
+type Counter struct{}
+func New(n int) *Counter
+func (c *Counter) Add(n int) int
+func Subscribe(fn func(int) int)
+func WaitNextFrame()
+func Send(n int) int`)})
+	if err != nil {
+		panic(err)
+	}
+	jit.Imports = interp.Imports{path: pkg.Types}
+	code, err = jit.Compile("game.go", []byte(program))
+	if err != nil {
+		panic(err)
+	}
+	jit.Imports = nil
+	replay := interp.NewContext(interp.Interpreter)
+	for range 2 {
+		m, err := replay.StartModule(code)
+		if err != nil {
+			panic(err)
+		}
+		runtime.GC()
+		if api.Send(1) != 41 || api.Send(1) != 42 || m.Code != 0 || m.Err() != nil {
+			panic("invalid suspended Wasm callback")
+		}
+		m.Close()
+		m.Close()
+		if api.Send(1) != 0 {
+			panic("closed callback still active")
+		}
+	}
+	println("jit callbacks ok")
 }

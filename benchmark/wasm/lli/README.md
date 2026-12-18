@@ -361,3 +361,27 @@ both returned buffers through `Context.Run`. Chrome 157 loaded one
 Each run instantiated one shared-memory side module (885 and 883 bytes).
 The two calls printed `1564431467` and `11355432`. This is a functional
 test of the backend with already lowered LLGo IR.
+
+## 5.3 · Compile scripts in the host
+
+Set `ctx.Mode = interp.JIT` and populate `ctx.Imports` from the host
+metadata. `ctx.Compile("main.go", src)` checks Go source, lowers it to
+the script IR, and invokes the static compiler. The returned bytes are
+owned by the caller. Save them before changing the source. A browser
+build without `llgo.wasmcompiler` returns `interp.ErrUnsupported` for this
+mode. `interp.Interpreter` continues to emit LLVM IR.
+
+## 5.4 · Shared host callbacks
+
+Rebuild the compiler archive using the command in 5.2. The build now also
+fetches the checksum-pinned LLGo Binaryen fork and compiles a small pass
+registry for Asyncify. Set `JOBS` to limit parallel C++ builds. The loader,
+host and generated modules must agree on shared Asyncify globals. The
+extra transformation changes the module sizes reported for 5.2.
+
+`TestStaticWasmCompiler` compiles source, drops its import metadata, and
+loads the same stored Wasm twice in a context configured to compile IR.
+Each load exercises a host object, a captured method receiver, GC and
+callbacks suspended across `WaitNextFrame`. It then checks the original
+LLVM interpreter path in the same instance. For the public API and
+lifetimes see [browser script modules](../../../doc/design/wasm-modules.md).
