@@ -417,3 +417,74 @@ case and boundaries. The static host test in 5.2 now expands its input
 with 100 generated functions to put pressure on the allocator across
 successive builds and a forced collection. Rebuild the compiler host
 when changing the runtime.
+
+## 5.6–5.7 · Browser build and replay
+
+The external [ispx host](https://github.com/go-wyvern/spx/tree/e5c727cb15beb09600fd767d179a35dbdb1c91a7/cmd/ispx)
+pins LLGo `c6303db10601`. It generates import metadata and host registrations
+at build time. In the browser, the host calls `Compile` for source and
+`Run` for either the resulting module or an existing project image. The
+browser does not need to fetch a compiler module. The production host is
+81,978,398 bytes uncompressed, plus 1,588,700 bytes for its JS loader.
+The browser runtime and game share memory and a function table. The
+graphics engine still loads separately.
+
+To repeat the local check, build the matching host and loader per the
+ispx instructions. Serve them and the project with cross-origin isolation.
+Use the four original scripts of project 30746682 (29,087 bytes) with a
+90 FPS cap. Capture the bytes at the dynamic loader, then use a fresh
+host and replace all source files with the same `game.wasm` in the ZIP.
+Compare the bytes and check the runtime loads exactly one game module.
+Select sand and water, draw both in the playfield, check both colors
+outside the palette, and continue alternating input for 30 seconds.
+Leave the simulation running. Count the KeyZ query once per main loop
+without pressing Z, and count engine updates separately.
+
+A separate timing build of the same host captured `Compile` boundaries.
+Editing a literal and restoring it in one session took 4,011 and 3,083 ms
+for project preparation, including 3,736 and 2,914 ms inside `Compile`.
+The modules differed. The restored 148,781-byte module matched the
+production source build and the source-free replay byte for byte.
+A saved module skips synchronous compilation. It still incurs the
+host download, initialization, link and game startup costs.
+
+Chrome 157 on Apple M5 reported a visible page, a blank-page refresh of
+about 60 Hz and no keyboard focus. Use the numbers as functional samples.
+Each row started a fresh production host. Preparation includes file upload
+to the engine and `ispx_build`. It excludes engine initialization and
+`ispx_start`. The last two columns measure the mixed interval only.
+
+| Input | Preparation | Start | Mixed interval | Script updates | Engine updates/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Source | 2,164.78 ms | 264.58 ms | 30.148 s | 2 (0.07/s) | 9.52 |
+| Saved browser Wasm | 3.56 ms | 252.80 ms | 30.067 s | 2 (0.07/s) | 9.08 |
+
+Both production samples peaked at one script update in a one-second
+bucket. Host linear memory reached 1,092,026,368 bytes in each. This
+measures capacity, not live heap. The separate instrumented runs recorded
+4 and 5 script updates respectively in about 30 seconds while other builds
+were active. Input timing varies and the small counts give no evidence
+of a steady-state speedup.
+
+The 60 FPS goal remains unmet. The browser compiler still lowers script
+operations to the shared word ABI. This project has 614 static calls
+to `llgo_invoke`, including list operations within nested loops. That
+count describes generated IR, not runtime call frequency. Profile the
+host dispatch, boxing, suspension and GC costs before attributing the
+slowdown to one of them.
+
+### Desktop compiler control
+
+A separate desktop build of the same four scripts used the full LLGo
+package compiler with the **exact production host** passed to `-host`.
+The module was 2,047,624 bytes. A module built against the instrumented
+host had different imports and failed to render particles with the
+production host. Do not interchange these host builds.
+
+The matched desktop module loaded through the same `Run` API. During
+30.011 seconds of mixed sand and water it completed 1,319 updates
+(43.95/s), peaked at 54 in one second and reached a minimum of 35 over
+sliding one-second windows. Its p95 update interval was 26.84 ms.
+Both materials appeared in this sample. It processed more live input than
+the slow script module, so these runs do not represent identical particle
+counts or a controlled speed ratio. Neither path sustained 60 FPS.
