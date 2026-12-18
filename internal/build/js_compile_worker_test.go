@@ -48,7 +48,7 @@ class Worker {
   terminate() { this.stops++; }
 }
 const host = Object.assign(function(){}, {globals, noRecover});
-const page = {Go:class {}, Worker, URL, location, setTimeout, clearTimeout, DOMException,
+const page = {Go:class {}, WebAssembly, Worker, URL, location, setTimeout, clearTimeout, DOMException,
               Uint8Array, __llgoDynamic:host};
 vm.runInNewContext(source, page);
 const compile = extra => page.Go.compileInWorker({...options, ...extra});
@@ -157,6 +157,53 @@ const watchdog = setTimeout(() => { throw Error('unsettled compile'); }, 5000);
   monitor.onmessage({data:instrumented.reply});
   assert.deepEqual(structuredClone(await profiled), {image,memoryBytes,stats:{goMs:0,functions:9}});
 
+  // Each request gets a separate worker. The private previous image
+  // survives transfer of the caller's result, but not a compiler change.
+  async function edit(version, expected, opts={}) {
+    const pending = compile({incremental:true,...opts});
+    const worker = workers.at(-1);
+    const server = realm('llgo.compile', emit => {
+      const slot = server.__llgoDynamic.editState;
+      assert.equal(!!slot.image, expected);
+      if (expected) {
+        assert.equal(slot.previous, 'template');
+        assert.deepEqual(slot.image, image);
+      }
+      slot.key = 'template';
+      slot.reused = expected;
+      emit();
+    });
+    if (opts.wasm instanceof WebAssembly.Module) {
+      server.fetch = async () => assert.fail("refetched precompiled module");
+      server.WebAssembly.instantiate = async mod => {
+        assert.ok(mod instanceof WebAssembly.Module);
+        return (await server.WebAssembly.instantiateStreaming()).instance;
+      };
+    } else {
+      server.crypto = require('node:crypto').webcrypto;
+      server.fetch = async () => ({ok:true,clone:()=>({arrayBuffer:async()=>Uint8Array.of(version).buffer})});
+    }
+    await server.onmessage({data:worker.msg});
+    worker.onmessage({data:server.reply});
+    const result = await pending;
+    assert.equal(result.reusedCode, expected);
+    result.image.fill(99);
+  }
+  await edit(1,false);
+  await edit(1,true);
+  await edit(2,false);
+  await edit(2,false,{wasm:'tools/new.wasm'});
+  page.__llgoDynamic = Object.assign(function(){}, {globals,noRecover});
+  await edit(2,false,{wasm:'tools/new.wasm'});
+
+  await edit(2,false,{wasm:'tools/new.wasm', optLevel:1});
+  const wasm = new WebAssembly.Module(image);
+  await edit(1,false,{wasm});
+  await edit(1,true,{wasm});
+  page.__llgoDynamic.noSuspend = "pkg.newLeaf";
+  await edit(1,false,{wasm});
+  await edit(1,true,{wasm});
+  await edit(1,false,{wasm:new WebAssembly.Module(image)});
   const broken = compile({onProgress() { throw Error('observer failed'); }});
   const bad = workers.at(-1);
   bad.onmessage({data:{type:type+'.progress',stage:'ready',at:10}});

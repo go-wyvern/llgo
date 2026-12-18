@@ -37,6 +37,10 @@ func (m Imports) Import(path string) (*types.Package, error) {
 	return p, nil
 }
 
+// The one-shot compiler can fingerprint its original trusted archive.
+// Other builds and nonincremental workers leave this nil.
+var observeImports func(Imports, []byte)
+
 // ReadImports decodes a trusted host archive produced by chore/wasmimports.
 // Generate the archive and host with matching toolchains. Go export data is
 // compiler input and must not come from an untrusted script.
@@ -61,6 +65,9 @@ func ReadImports(data []byte) (Imports, error) {
 				rt.Scope().Insert(types.NewPkgName(token.NoPos, rt, frontendKey+path, p))
 			}
 		}
+	}
+	if observeImports != nil {
+		observeImports(roots, data)
 	}
 	return roots, nil
 }

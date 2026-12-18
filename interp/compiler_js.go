@@ -55,6 +55,11 @@ func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	checked, edits, reused := c.prepareEdit(exports.Get("editState"), pkg, checked)
+	if reused != nil {
+		mark("reused")
+		return reused, c.runContext().Err()
+	}
 	input, err := checked.BuildSSA()
 	if err != nil {
 		return nil, err
@@ -81,6 +86,12 @@ func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
 	if err := c.runContext().Err(); err != nil {
 		out.Prog.Dispose()
 		return nil, err
+	}
+	if edits != nil {
+		if err := edits.materialize(out.Module()); err != nil {
+			out.Prog.Dispose()
+			return nil, err
+		}
 	}
 	mark("ir")
 	level := uint32(2)

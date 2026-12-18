@@ -75,6 +75,7 @@ static const char *linkObject(const char *input, size_t len, bool native, size_t
         native ? "--allow-undefined" : "--import-undefined",
         "--export=main.init", "--export=main.main",
         "--gc-sections", "--threads=1", "--error-limit=0",
+        "--export-if-defined=main.$llgo.edit.i", "--export-if-defined=main.$llgo.edit.f",
         "script.o", "-o", "-", "--export-dynamic"
     };
     llvm::raw_svector_ostream err(diagnostics);

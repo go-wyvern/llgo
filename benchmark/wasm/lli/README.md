@@ -803,3 +803,62 @@ instrumentation under load. Do not use them to rank the levels.
 | 0 | 21.92 | 0.73 | 35.06 | 78.52 | 140.73 | 3,548,254 | 41.92 | 24.86 |
 | 1 | 21.37 | 20.37 | 47.89 | 30.24 | 124.48 | 2,223,274 | 40.39 | 28.20 |
 | 2 | 11.33 | 27.74 | 27.38 | 30.99 | 100.28 | 2,213,976 | 49.49 | 24.22 |
+
+## 5.12.3 through 5.12.6 · Code size and edit latency
+
+For project 30746682, closed browser builds with caller tracking disabled
+shared 1,016 promoted method bodies. LLVM definitions before optimization
+fell from 5,588 to 4,572. In the same IR dump, static integer tables reduced
+the initializer of the 6,000-element list from 12,308 to 330 lines. The
+O2 module went from 2,213,976 to 2,006,846 bytes after both changes.
+
+The runtime had 489 proven leaf exports. The module called 10 of them
+through direct imports, out of 561 function imports. Excluding those
+imports from Asyncify reduced the module to 1,997,164 bytes. The full
+import list and signatures stayed unchanged. Calls to WaitNextFrame and
+indirect calls still use suspension handling.
+
+### Browser measurements
+
+These are single runs of the actual 30746682 source archive in separate
+headless Chrome sessions on the same arm64 Mac after all builds finished.
+The compiler host used the regular LLGo -O1 build. The worker column spans
+the complete compileInWorker promise. The IR column measures SSA to LLVM IR.
+After drawing sand and water, the test checked pixels of both colors and
+counted script updates for 30 seconds at O2 and 12 seconds at O1 and O0.
+The p95 column measures intervals between updates.
+
+| Level | IR s | Opt s | Codegen s | Asyncify s | Worker s | Bytes | FPS | p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 8.49 | 0.31 | 8.28 | 17.45 | 36.22 | 2,594,863 | 60.01 | 17.57 |
+| 1 | 8.18 | 4.69 | 9.18 | 7.59 | 31.43 | 2,006,431 | 59.99 | 17.76 |
+| 2 | 8.29 | 10.93 | 11.61 | 7.04 | 39.65 | 1,997,164 | 60.00 | 17.59 |
+
+The 5.11 reference worker took 47.22 seconds and produced 2,213,976 bytes
+on the same input. O2 compiler linear memory capacity at handoff went from
+2048.0 to 1252.1 MiB. This measures Wasm linear memory capacity, not RSS.
+At O2 the slowest one-second bucket had 60 updates. The worst
+interval was 28.55 ms. Neither the single-run timing nor an average FPS
+is a guarantee of a specific frame rate.
+
+### Incremental compilation
+
+Using the same compiled compiler module and a fresh worker for each request,
+the first opt-in O2 template build took 38.25 seconds after 100 ms to
+prepare the compiler. Changing the first argument of `div(1.0, timer)` to
+`2.0` took 358 ms. Restoring it took 338 ms. Both edits hit the cache.
+The code section SHA-256 stayed constant, the full image hash changed on the
+edit, and reverting exactly reproduced the first image. The restored image
+ran at 59.99 updates per second over 12 seconds with sand and water.
+
+A fresh Chrome process rebuilt the edited source with the same template
+option and no cache. Its Wasm SHA-256 matched the incrementally edited
+image. Both the fresh and restored games passed the sand and water test.
+
+This measures the numeric edit path. Changes to program logic still
+require full compilation. See [the supported edit forms](../../../doc/design/wasm-modules.md#reuse-generated-code-for-numeric-edits).
+
+O1 had the lowest elapsed time in this comparison. O0 spent more time in
+Asyncify and produced a larger module. O2 remains the default for callers
+that have not selected a level. In this sample it used 224 MiB less linear
+memory than O1 and produced the smallest image.

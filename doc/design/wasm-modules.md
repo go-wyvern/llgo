@@ -405,3 +405,51 @@ async function compile(files, signal) {
   Compiling directly in the running host still uses its original heap
   and synchronous API. Existing applications must opt into the asynchronous
   editor step.
+
+### Reuse generated code for numeric edits
+
+Set `incremental: true` on every `Go.compileInWorker` call in an editing
+session. The compiler needs unmodified host metadata from `ReadImports`.
+It retains one private copy of a successful side module per live host.
+The compiler Worker still terminates after each build.
+
+For repeated edits, pass the same `WebAssembly.Module` as `wasm` on each
+call. Compute it once with `await WebAssembly.compileStreaming(fetch(url))`.
+Each worker instantiates it in its own heap. A new compiler object starts
+a new session. A URL also works, but the worker then hashes the compiler
+bytes with Web Crypto before reusing any code. A URL without Web Crypto
+always compiles normally.
+
+The compiler type-checks the actual Go source on every call. It lifts
+eligible `int` and `float64` literals in assignments and ordinary typed
+non-variadic calls into private data tables. The cold build compiles that
+template and links the tables into the side module. Changing such a literal
+can then reuse all generated functions. A fresh Worker checks the compiler
+identity, import archive digest, source template, filename, host, link options
+and data layout
+before writing the new words into an isolated copy of the module. This bypasses
+SSA, IR generation, LLVM, LLD and Asyncify. A hit reports `reusedCode: true`
+and the `reused` progress event. Edits to control flow, constant expressions,
+bounds, callees or other template text require a full build. Any source error
+still fails the build. Lifting a literal can add a load and limit constant
+folding, so enable this option for editing sessions.
+
+For example, keep the runtime host alive across edits. Pass a new set of
+files for each build. Discard the compiled compiler when the editor closes.
+
+```js
+const compiler = await WebAssembly.compileStreaming(fetch("compiler/host.wasm"));
+async function build(files) {
+    const {image, reusedCode, stats} = await Go.compileInWorker({
+        loader: "compiler/wasm_exec.js", wasm: compiler, entry: "build",
+        args: [files], incremental: true, profile: true
+    });
+    console.log(reusedCode, stats);
+    return image;
+}
+```
+
+On a hit the progress sequence is `ready`, `go`, `reused`. With profiling
+enabled, `reusedMs` covers the interval after `go` through type checking
+and updating the copy. Measure the whole promise to include worker startup,
+input handling and the transfer back to the caller.
