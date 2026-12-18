@@ -3005,7 +3005,6 @@ func planMainLink(ctx *context, pkg *packages.Package, pkgs []*aPackage) (*mainL
 
 	var jsNoRecover []string
 	if jsModuleHost(ctx.buildConf) {
-		compiler := slices.Contains(splitSourcePatchBuildTags(ctx.buildConf.Tags), "llgo.wasmcompiler")
 		// A direct import (including a blank import) makes that package part of
 		// the host ABI. A script links against the same packages and runtime.
 		names := []string{llssa.PkgRuntime, "runtime"}
@@ -3016,7 +3015,9 @@ func planMainLink(ctx *context, pkg *packages.Package, pkgs []*aPackage) (*mainL
 		for _, dep := range linkedOrder {
 			if dep.ArchiveFile != "" && slices.Contains(names, dep.Package.PkgPath) {
 				archives = append(archives, dep.ArchiveFile)
-				if compiler && pkg.Imports[dep.Package.PkgPath] != nil {
+				// An isolated compiler targets this host even when the
+				// host itself was built without the compiler.
+				if pkg.Imports[dep.Package.PkgPath] != nil {
 					jsNoRecover = append(jsNoRecover, ctx.callerTracking.NonRecoverMethods(dep.SSA)...)
 				}
 			}

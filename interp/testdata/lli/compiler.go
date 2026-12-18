@@ -70,6 +70,11 @@ func compileAndRun(c *interp.Context) {
 	if facts.Type() != js.TypeString || !strings.Contains("\x00"+facts.String()+"\x00", "\x00"+add+"\x00") {
 		panic("missing host method facts")
 	}
+	// A disposable worker observes exactly one independent copy, even
+	// when the frontend rejects a previous input.
+	linker := js.Global().Get("__llgoDynamic")
+	outputs := js.Global().Get("Array").New()
+	linker.Set("publishModule", outputs.Get("push").Call("bind", outputs))
 	if code, err := jit.Compile("bad.go", []byte("package main; func main() { missing() }")); err == nil || code != nil {
 		panic("invalid source accepted")
 	}
@@ -77,6 +82,11 @@ func compileAndRun(c *interp.Context) {
 	if err != nil {
 		panic(err)
 	}
+	linker.Delete("publishModule")
+	if outputs.Length() != 1 || !bytes.Equal(code, image(outputs.Index(0))) {
+		panic("wrong compiler worker output")
+	}
+	outputs.Index(0).SetIndex(0, 1)
 	if !bytes.HasPrefix(code, []byte("\x00asm")) || !bytes.Contains(code, []byte("dylink.0")) ||
 		bytes.Contains(code, []byte("__llgo_script_v1")) || !bytes.Contains(code, []byte("main.main")) || jit.Mode != interp.JIT {
 		panic("JIT did not produce a native module")

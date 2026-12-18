@@ -109,6 +109,12 @@ func TestPublishGoJSLoaderFrom(t *testing.T) {
 }
 
 func TestGoJSLoaderMethodFacts(t *testing.T) {
+	for _, tags := range []string{"llgo.dylink", "llgo.dylink,llgo.wasmcompiler"} {
+		t.Run(tags, func(t *testing.T) { testGoJSLoaderMethodFacts(t, tags) })
+	}
+}
+
+func testGoJSLoaderMethodFacts(t *testing.T, tags string) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "targets"), 0755); err != nil {
 		t.Fatal(err)
@@ -116,7 +122,7 @@ func TestGoJSLoaderMethodFacts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "targets", goJSLoaderScriptName), nil, 0644); err != nil {
 		t.Fatal(err)
 	}
-	conf := &Config{Mode: ModeBuild, BuildMode: BuildModeExe, Goos: "js", Goarch: "wasm", Tags: "llgo.dylink,llgo.wasmcompiler"}
+	conf := &Config{Mode: ModeBuild, BuildMode: BuildModeExe, Goos: "js", Goarch: "wasm", Tags: tags}
 	ctx := &context{buildConf: conf, crossCompile: crosscompile.Export{WasmProvider: crosscompile.WasmProviderGoJS}}
 	driver := filepath.Join(root, "app.mjs")
 	if err := os.WriteFile(driver, []byte("factory"), 0644); err != nil {
@@ -128,6 +134,9 @@ func TestGoJSLoaderMethodFacts(t *testing.T) {
 	b, err := os.ReadFile(goJSLoaderSidecar(driver))
 	if err != nil || !strings.Contains(string(b), `LLGoModule.llgoNoRecover = "(p.A).X\u0000(*p.B).Y";`) {
 		t.Fatalf("host method facts missing from loader: %v", err)
+	}
+	if !strings.Contains(string(b), "Go.compileInWorker") {
+		t.Fatal("missing compile worker in dynamic host loader")
 	}
 }
 

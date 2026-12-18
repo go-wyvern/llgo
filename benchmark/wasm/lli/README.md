@@ -678,3 +678,85 @@ To isolate stack reuse, a diagnostic run with the 5.8 module on a host
 with the stack fix reduced per-update allocation from 39,629 to 369 KiB
 and end-of-run capacity from 1,043 to 144 MiB. Other builds were running
 during the second sample. This is an allocation comparison only.
+
+## 5.10 · Browser compilation in a disposable Worker
+
+The [compiler worker API](../../../doc/design/wasm-modules.md#one-shot-browser-compiler-510)
+keeps the compiler's Go type graphs and LLVM allocations out of the
+runtime's heap. For project 30746682, use the two builds from 5.9 with
+a freshly built LLGo driver. For this measurement the compiler used
+the external base script at `-O1`, with the same tag set and stack size
+as the editor build above. The runtime used the replay command at
+`-O3 -lto=full`. Use an isolated Go workspace pointing at this LLGo
+checkout for both builds.
+
+Serve the runtime's `ispx.wasm` and matching JS loader at their normal
+URLs. Serve the compiler build and its own loader under `/compiler/`.
+In a test page using the external runner, call this after `initEngine`,
+before `startGame`. Here `files` is the unzipped project map containing
+`content` and `lastModified` for each path.
+
+```js
+async function prepare(files) {
+    if (files["game.wasm"]) return initGame(files);
+    const input = Object.fromEntries(Object.entries(files)
+        .filter(([name]) => /\.(spx|xgo|json)$/.test(name))
+        .map(([name, file]) => [name, new Uint8Array(file.content)]));
+    const {image} = await Go.compileInWorker({
+        loader: "/compiler/wasm_exec.js", wasm: "/compiler/ispx.wasm",
+        entry: "ispx_build", args: [input], timeoutMs: 240000
+    });
+    return initGame({...files, "game.wasm": {content: image.buffer, lastModified: Date.now()}});
+}
+```
+
+The worker calls the original synchronous build entry on sources.
+After that worker terminates, the runtime's own build entry sees
+`game.wasm` and prepares its local filesystem and session. Only this
+runtime starts the game. The same editor can prepare another revision
+using a fresh worker. This is an opt-in page integration. No external
+host code, default build or web command changed.
+
+### Chrome measurements
+
+Tested on an Apple M5 in foreground Chrome 157 with the same external
+revision and live input as in 5.9. The project cap was 90 FPS. Blank-page
+requestAnimationFrame ran at about 60 Hz. The compiler and runtime Wasm
+binaries were 114,738,290 and 54,199,454 bytes respectively. The runtime
+advertised 1,240 method facts. The worker used these in place of its own
+1,273 facts.
+
+The edit test changed one literal in memory and restored the original
+source in the same page. The two workers took
+43.57 and 39.80 seconds and emitted different bytes. The restored
+module ran for 30 seconds. The cold run started a new page from all
+four original scripts and took 36.60 seconds in the worker. These
+durations include worker startup, hosting, compilation and handoff.
+All three measured runs loaded the 2,213,976-byte native module with
+816 imports and the same SHA-256 as in 5.9. The saved run used an
+archive without scripts and created no compiler worker.
+
+| Input | Seconds | Updates | FPS | Low fixed s | Low sliding s | p95 ms | Max ms | GC count |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Edit and restore | 30.002 | 1801 | 60.03 | 59 | 59 | 17.35 | 25.66 | 18 |
+| Cold source, first 30 s | 30.000 | 1800 | 60.00 | 60 | 59 | 17.03 | 27.87 | 19 |
+| Saved | 30.002 | 1801 | 60.03 | 59 | 59 | 17.03 | 24.41 | 19 |
+
+The runtime's allocation and GC counters and memory capacity were
+unchanged across each worker call. The compiler reached 2,048 MiB of
+linear capacity during the first edit. The cold runtime started at 27.7 MiB, reached
+43.8 MiB after preparing the saved image and ended at 140.1 MiB.
+This separates the heaps, but the two hosts coexist during compilation.
+The worker's capacity does not measure physical memory returned to
+the OS.
+
+Script update counts matched browser frame callback counts in all
+three windows. No interval exceeded 33.33 ms. The 5.9 source run
+reached 562.35 ms. The minimum sliding count still fell below 60.
+
+The edit and saved rows are complete foreground samples. Three cold
+90-second runs stayed visible, but none retained verified focus for
+the entire run. Each recorded 5,401 updates with no interval over
+33.33 ms. The cold row uses the first 30 seconds of the third run,
+with focus checked every second. It lost focus after 54.8 seconds.
+A separate 30-second cold run also lost focus and is excluded.

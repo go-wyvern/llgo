@@ -149,6 +149,7 @@ func publishGoJSLoaderFrom(ctx *context, driverOutput string, verbose bool, root
 	}
 	if jsModuleHost(ctx.buildConf) {
 		loader = append(loader, jsModuleLoader...)
+		loader = append(loader, jsCompileWorker...)
 		if len(methods) > 0 {
 			names, _ := json.Marshal(strings.Join(methods, "\x00"))
 			loader = fmt.Appendf(loader, "\nglobalThis.LLGoModule.llgoNoRecover = %s;\n", names)

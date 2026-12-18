@@ -18,6 +18,19 @@ import (
 // loading a saved module or in the middle of a frame.
 func (c *Context) compileJSModule(pkg *Package) ([]byte, error) {
 	image, err := c.emitJSModule(pkg)
+	// The one-shot compiler worker owns this heap until its build callback
+	// returns. Copy out only the module, never a view into linear memory.
+	// A normal host keeps the image and still needs the collection below.
+	if err == nil {
+		if publish := js.Global().Get("__llgoDynamic").Get("publishModule"); publish.Type() == js.TypeFunction {
+			data := js.Global().Get("Uint8Array").New(len(image))
+			if js.CopyBytesToJS(data, image) != len(image) {
+				return nil, errors.New("interp: short copy of compiled module")
+			}
+			publish.Invoke(data)
+			return image, nil
+		}
+	}
 	runtime.GC()
 	return image, err
 }

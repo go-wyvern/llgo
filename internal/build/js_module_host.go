@@ -8,6 +8,9 @@ import (
 //go:embed js_module_loader.js
 var jsModuleLoader []byte
 
+//go:embed js_compile_worker.js
+var jsCompileWorker []byte
+
 func jsModuleHost(c *Config) bool {
 	return c.Goos == "js" && c.Goarch == "wasm" && slices.Contains(splitSourcePatchBuildTags(c.Tags), "llgo.dylink")
 }

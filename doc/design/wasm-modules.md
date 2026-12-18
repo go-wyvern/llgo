@@ -316,3 +316,57 @@ Asyncify buffer size. The latter must cover at least the profile default.
 For example, a 512 KiB Fiber in a compiler host uses a 1 MiB Asyncify
 buffer. Reuse restores both capacities. The 32-entry cache can retain
 48 MiB with that configuration or 64 MiB with the 1 MiB default.
+
+### One-shot browser compiler (5.10)
+
+A browser editor can use the static LLVM toolchain without keeping the
+compiler heap in the running program. Build the same host package twice
+with the same LLGo revision and direct imports. Both builds need
+`llgo.dylink`. Only the compiler needs `llgo.lli,llgo.wasmcompiler`,
+the compiler archive and the import metadata. Keep each Wasm file with
+its matching `wasm_exec.js`. Serve Wasm as `application/wasm`.
+
+Start the runtime with `new Go()` and `go.run(instance)` as usual. Once
+the host has registered its callbacks, an editor can compile a new image
+asynchronously. For example, suppose the compiler main registers a JS
+function called `build` that accepts a file map and calls
+`ctx.Compile` in JIT mode.
+
+```js
+async function compile(files, signal) {
+    const {image} = await Go.compileInWorker({
+        loader: "/compiler/wasm_exec.js",
+        wasm: "/compiler/host.wasm",
+        entry: "build",
+        args: [files],
+        signal,
+        timeoutMs: 120000
+    });
+    return image;
+}
+```
+
+* The compiler loader doubles as the worker script. It starts its own
+  main, waits for the named callback, and invokes it with the supplied
+  arguments. Use a worker-compatible main that stays alive to serve
+  callbacks. Keep the URLs and callback name under application control.
+  Use ordinary cloneable inputs such as strings and `Uint8Array` values.
+* The runtime loader supplies the target's global symbols and method
+  facts. The compiler and runtime must agree on the package ABI. The
+  worker does not receive the runtime memory, table or Go objects.
+* The callback must complete one successful native module compilation.
+  It may return a promise. Throwing, rejecting or returning an `Error`
+  fails the build, including after a module was emitted. The result
+  contains the independent `image` bytes and `memoryBytes`, the capacity
+  of the compiler's linear memory at handoff. The latter does not
+  measure live data or process memory.
+* The caller terminates the worker before the promise settles, including
+  on cancellation, timeout or failure. Use an `AbortController` to cancel
+  superseded edits. Each outstanding build has its own compiler heap.
+  Cold startup and peak memory during compilation remain costs.
+* Pass the bytes to the runtime's existing saved-image path and then
+  `Context.Run`. For an existing image, skip the worker entirely.
+  The resulting side module shares the **runtime** memory and table.
+  Compiling directly in the running host still uses its original heap
+  and synchronous API. Existing applications must opt into the asynchronous
+  editor step.
