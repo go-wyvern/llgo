@@ -65,7 +65,7 @@ function realm(name, publish) {
           assert.equal(linker.globals, globals);
           assert.equal(linker.noRecover, noRecover);
           assert.deepEqual(arg, options.args[0]);
-          return publish(() => linker.publishModule(image.slice()), linker.compileProgress);
+          return publish(() => linker.publishModule(image.slice()), linker.compileProgress, linker.compileStats);
         };
         return new Promise(() => {});
       }
@@ -139,6 +139,17 @@ const watchdog = setTimeout(() => { throw Error('unsettled compile'); }, 5000);
   assert.deepEqual(structuredClone(await observed), {image,memoryBytes});
   assert.deepEqual(seen, ['ready','go','ssa','ir'].map(stage => [stage,1023.5]));
   assert.equal(client.stops, 1);
+
+  const profiled = compile({profile:true});
+  const monitor = workers.at(-1);
+  const instrumented = realm('llgo.compile', (emit, mark, stats) => {
+    mark('go');
+    stats.functions = 9;
+    emit();
+  });
+  await instrumented.onmessage({data:monitor.msg});
+  monitor.onmessage({data:instrumented.reply});
+  assert.deepEqual(structuredClone(await profiled), {image,memoryBytes,stats:{goMs:0,functions:9}});
 
   const broken = compile({onProgress() { throw Error('observer failed'); }});
   const bad = workers.at(-1);

@@ -83,5 +83,23 @@ func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
 		return nil, err
 	}
 	mark("ir")
-	return llivm.CompileModule(out)
+	stats := exports.Get("compileStats")
+	if stats.Type() != js.TypeObject {
+		return llivm.CompileModule(out, nil)
+	}
+	var profile llivm.Profile
+	image, err := llivm.CompileModule(out, &profile)
+	if err == nil {
+		stats.Set("functions", profile.Functions)
+		stats.Set("verifyMs", profile.VerifyMs)
+		stats.Set("optimizeMs", profile.OptimizeMs)
+		stats.Set("optimizedFunctions", profile.OptimizedFunctions)
+		stats.Set("codegenMs", profile.CodegenMs)
+		stats.Set("objectBytes", profile.ObjectBytes)
+		stats.Set("linkMs", profile.LinkMs)
+		stats.Set("linkedBytes", profile.LinkedBytes)
+		stats.Set("disposeMs", profile.DisposeMs)
+		stats.Set("asyncifyMs", profile.AsyncifyMs)
+	}
+	return image, err
 }

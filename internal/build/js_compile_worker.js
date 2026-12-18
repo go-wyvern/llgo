@@ -5,7 +5,7 @@
     "use strict";
     const name = "llgo.compile";
 
-    globalThis.Go.compileInWorker = async function({loader, wasm, entry, args = [], signal, onProgress, timeoutMs = 120000}) {
+    globalThis.Go.compileInWorker = async function({loader, wasm, entry, args = [], signal, onProgress, profile = false, timeoutMs = 120000}) {
         signal?.throwIfAborted();
         const host = globalThis.__llgoDynamic;
         if (typeof host?.globals !== "string") throw new Error("LLGo: no active dynamic host");
@@ -20,6 +20,7 @@
             globals: host.globals, noRecover: host.noRecover};
         // Only the opt-in flag crosses the structured clone boundary.
         if (onProgress) request.progress = true;
+        if (profile) request.profile = true;
         const worker = new Worker(new URL(loader, location.href), {name});
         let timer, abort;
         try {
@@ -42,7 +43,9 @@
                     if (typeof data.error === "string") reject(new Error(data.error));
                     else if (globalThis.__llgoDynamic !== host) reject(new Error("LLGo: dynamic host changed during compilation"));
                     else if (data.image instanceof Uint8Array && data.image.length) {
-                        resolve({image: data.image, memoryBytes: data.memoryBytes});
+                        const result = {image: data.image, memoryBytes: data.memoryBytes};
+                        if (profile && data.stats) result.stats = data.stats;
+                        resolve(result);
                     } else reject(new Error("LLGo: missing compiler output"));
                 };
                 // Clone the inputs so a cancelled build cannot detach editor buffers.
@@ -58,7 +61,7 @@
     if (typeof DedicatedWorkerGlobalScope === "undefined" ||
         !(globalThis instanceof DedicatedWorkerGlobalScope) || globalThis.name !== name) return;
 
-    async function compile({wasm, entry, args, globals, noRecover, progress}) {
+    async function compile({wasm, entry, args, globals, noRecover, progress, profile}) {
         if (entry in globalThis) throw new Error("LLGo: compiler entry already exists: " + entry);
         const response = await fetch(wasm);
         if (!response.ok) throw new Error("LLGo: compiler HTTP " + response.status);
@@ -78,17 +81,26 @@
             linker.globals = globals;
             linker.noRecover = noRecover;
             linker.publishModule = bytes => { image = bytes; count++; };
-            if (progress) {
+            let last;
+            if (profile) linker.compileStats = {};
+            if (progress || profile) {
                 // Workers and windows have different performance time origins.
-                linker.compileProgress = stage => globalThis.postMessage({
-                    type: name + ".progress", stage, at: performance.timeOrigin + performance.now()
-                });
+                linker.compileProgress = stage => {
+                    const now = performance.now();
+                    if (profile && last !== undefined) linker.compileStats[stage + "Ms"] = now - last;
+                    last = now;
+                    if (progress) globalThis.postMessage({
+                        type: name + ".progress", stage, at: performance.timeOrigin + now
+                    });
+                };
                 linker.compileProgress("ready");
             }
             const result = await globalThis[entry](...args);
             if (result instanceof Error) throw result;
             if (count !== 1) throw new Error("LLGo: expected one compiled module, got " + count);
-            return {image, memoryBytes: instance.exports.memory.buffer.byteLength};
+            const output = {image, memoryBytes: instance.exports.memory.buffer.byteLength};
+            if (profile) output.stats = linker.compileStats;
+            return output;
         }
         return Promise.race([exited, build()]);
     }

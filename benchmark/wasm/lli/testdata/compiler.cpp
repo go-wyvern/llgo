@@ -101,9 +101,18 @@ const char *llgo_compile_wasm(const char *ir, size_t len, size_t *size) {
     return linkObject(input, llgo_codegen_size(), false, size);
 }
 
+double emscripten_get_now();
+
+static unsigned definitions(LLVMModuleRef mod) {
+    unsigned count = 0;
+    for (auto f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
+        count += !LLVMIsDeclaration(f);
+    return count;
+}
+
 // The caller retains ownership of the module. Optimize it in place, then
 // pass the resulting PIC object to LLD without writing a temporary file.
-const char *llgo_compile_native(LLVMModuleRef mod, size_t *size) {
+const char *llgo_compile_native(LLVMModuleRef mod, size_t *size, double *profile) {
     static std::string diagnostic;
     static LLVMTargetRef target;
     const char *triple = "wasm32-unknown-emscripten";
@@ -111,6 +120,12 @@ const char *llgo_compile_native(LLVMModuleRef mod, size_t *size) {
     *size = 0;
     if (!mod)
         return "missing native LLGo module";
+    // Optional output layout matches llivm.Profile. Never retain Go pointers.
+    double start = 0;
+    if (profile) {
+        profile[0] = definitions(mod);
+        start = emscripten_get_now();
+    }
     auto failure = [&]() {
         diagnostic = msg ? msg : "WebAssembly code generation failed";
         LLVMDisposeMessage(msg);
@@ -141,6 +156,10 @@ const char *llgo_compile_native(LLVMModuleRef mod, size_t *size) {
     if (!machine)
         return "cannot create WebAssembly target machine";
     auto opts = LLVMCreatePassBuilderOptions();
+    if (profile) {
+        profile[1] = emscripten_get_now() - start;
+        start = emscripten_get_now();
+    }
     auto error = LLVMRunPasses(mod, "globaldce,default<O2>", machine, opts);
     LLVMDisposePassBuilderOptions(opts);
     if (error) {
@@ -150,6 +169,11 @@ const char *llgo_compile_native(LLVMModuleRef mod, size_t *size) {
         LLVMDisposeTargetMachine(machine);
         return diagnostic.c_str();
     }
+    if (profile) {
+        profile[2] = emscripten_get_now() - start;
+        profile[3] = definitions(mod);
+        start = emscripten_get_now();
+    }
     LLVMMemoryBufferRef obj = nullptr;
     bool failed = LLVMTargetMachineEmitToMemoryBuffer(machine, mod, LLVMObjectFile, &msg, &obj);
     LLVMDisposeTargetMachine(machine);
@@ -158,8 +182,17 @@ const char *llgo_compile_native(LLVMModuleRef mod, size_t *size) {
             LLVMDisposeMemoryBuffer(obj);
         return failure();
     }
+    if (profile) {
+        profile[4] = emscripten_get_now() - start;
+        profile[5] = LLVMGetBufferSize(obj);
+        start = emscripten_get_now();
+    }
     const char *result = linkObject(LLVMGetBufferStart(obj), LLVMGetBufferSize(obj), true, size);
     LLVMDisposeMemoryBuffer(obj);
+    if (profile) {
+        profile[6] = emscripten_get_now() - start;
+        profile[7] = *size;
+    }
     return result;
 }
 }

@@ -363,6 +363,16 @@ async function compile(files, signal) {
   Use promise fulfillment for the final handoff, including code generation,
   linking and worker teardown. Earlier loaders may omit progress entirely.
   A synchronous exception from the observer rejects the build.
+* Pass `profile: true` to get an additional `stats` object on a successful
+  build. `goMs`, `ssaMs` and `irMs` are successive frontend intervals from
+  `ready`. The native backend reports `verifyMs` (including target setup),
+  `optimizeMs`, `codegenMs`, `linkMs`, `disposeMs` and `asyncifyMs` (including
+  Binaryen cleanup). `functions` and `optimizedFunctions` count IR definitions
+  before and after LLVM passes. `objectBytes` and `linkedBytes` are the
+  relocatable object and linked module sizes before Asyncify. Use
+  `image.byteLength` for the final size. Worker setup, counts, byte copies
+  and message delivery can add wall time. Rebuild the compiler archive,
+  compiler host and both loaders together when upgrading.
 * The runtime loader supplies the target's global symbols and method
   facts. The compiler and runtime must agree on the package ABI. The
   worker does not receive the runtime memory, table or Go objects.

@@ -21,20 +21,38 @@ func releaseWasm()
 func compileWasm(ir *byte, n uint32, size *uint32) *byte
 
 //go:linkname compileNative C.llgo_compile_native
-func compileNative(m unsafe.Pointer, size *uint32) *byte
+func compileNative(m unsafe.Pointer, size *uint32, profile *Profile) *byte
+
+//go:linkname now C.emscripten_get_now
+func now() float64
+
+// Profile is populated synchronously by llgo_compile_native (first eight
+// doubles) and the Go driver. Durations use the worker's monotonic clock.
+type Profile struct {
+	Functions, VerifyMs, OptimizeMs, OptimizedFunctions float64
+	CodegenMs, ObjectBytes, LinkMs, LinkedBytes         float64
+	DisposeMs, AsyncifyMs                               float64
+}
 
 var compilerMu sync.Mutex
 
 // CompileModule takes ownership of the lowered program. Once LLD has
 // finished, its result is independent of the LLVM context. Release the
 // latter before Binaryen constructs a second in-memory representation.
-func CompileModule(pkg llssa.Package) ([]byte, error) {
+func CompileModule(pkg llssa.Package, profile *Profile) ([]byte, error) {
 	compilerMu.Lock()
 	defer compilerMu.Unlock()
 	var size uint32
-	p := compileNative(unsafe.Pointer(pkg.Module().C), &size)
+	p := compileNative(unsafe.Pointer(pkg.Module().C), &size, profile)
+	var start float64
+	if profile != nil {
+		start = now()
+	}
 	pkg.Prog.Dispose()
-	return linkedBytes(p, size)
+	if profile != nil {
+		profile.DisposeMs = now() - start
+	}
+	return linkedBytes(p, size, profile)
 }
 
 // CompileWasm emits a dylink side module from trusted, wasm32 LLGo IR.
@@ -48,10 +66,10 @@ func CompileWasm(ir []byte) ([]byte, error) {
 	var size uint32
 	p := compileWasm(&ir[0], uint32(len(ir)), &size)
 	runtime.KeepAlive(ir)
-	return linkedBytes(p, size)
+	return linkedBytes(p, size, nil)
 }
 
-func linkedBytes(p *byte, size uint32) ([]byte, error) {
+func linkedBytes(p *byte, size uint32, profile *Profile) ([]byte, error) {
 	if p == nil {
 		return nil, errors.New("LLVM returned no result")
 	}
@@ -62,7 +80,14 @@ func linkedBytes(p *byte, size uint32) ([]byte, error) {
 		}
 		return nil, errors.New(string(unsafe.Slice(p, n)))
 	}
+	var start float64
+	if profile != nil {
+		start = now()
+	}
 	p = asyncify(p, &size)
+	if profile != nil {
+		profile.AsyncifyMs = now() - start
+	}
 	defer releaseWasm()
 	if p == nil || size == 0 {
 		return nil, errors.New("interp: could not instrument Wasm for suspension")
