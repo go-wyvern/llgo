@@ -3,6 +3,7 @@
 package jsnative_test
 
 import (
+	"go/types"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,11 +37,22 @@ func TestLower(t *testing.T) {
 import "` + api + `"
 import "sync/atomic"
 type Wrapper struct{ *api.Counter }
+type Sibling struct{ *api.Counter; marker int }
+type Embedded struct{ api.Counter }
+type Small struct{ marker byte; *api.Counter }
+type Large struct{ marker [32]byte; *api.Counter }
+type Addable interface{ Add(int) int }
+var byInterface Addable
 var box, promoted any
 func main() {
 	counter := api.New(40)
 	println(counter.Add(2))
 	promoted = &Wrapper{counter}
+	byInterface = &Sibling{counter, 1}
+	println(byInterface.Add(1))
+	promoted = new(Embedded)
+	promoted = new(Small)
+	promoted = new(Large)
 	box = new(atomic.Pointer[api.Counter])
 }`),
 	})
@@ -63,6 +75,23 @@ func main() {
 	if err := llvm.VerifyModule(m, llvm.ReturnStatusAction); err != nil {
 		t.Fatal(err)
 	}
+	// Sibling and Wrapper share the same first field. Keep separate entries
+	// for a by-value embedding, and for identical fields at different offsets.
+	sibling, wrapper := p.FuncOf("main.(*Sibling).Add"), p.FuncOf("main.(*Wrapper).Add")
+	if sibling == nil || wrapper == nil || sibling.Name() != wrapper.Name() || !wrapper.HasBody() {
+		t.Fatal("identical promoted pointer wrappers were not shared")
+	}
+	for name, fn := range map[string]llssa.Function{"Sibling": sibling, "Wrapper": wrapper} {
+		recv := fn.RawType().(*types.Signature).Params().At(0).Type()
+		if !types.Identical(recv, types.NewPointer(pkg.Type(name).Type())) {
+			t.Fatalf("%s lost its own Go receiver type: %s", name, recv)
+		}
+	}
+	for _, name := range []string{"main.(*Embedded).Add", "main.(*Small).Add", "main.(*Large).Add", "main.Sibling.Add", "main.Wrapper.Add"} {
+		if fn := m.NamedFunction(name); fn.IsNil() || fn.IsDeclaration() {
+			t.Fatalf("missing independent method body %s", name)
+		}
+	}
 	ir := m.String()
 	for _, part := range []string{"wasm32-unknown-emscripten", "main.init", "main.main", api + ".New", api + ".(*Counter).Add", "+exception-handling"} {
 		if !strings.Contains(ir, part) {
@@ -79,6 +108,14 @@ func main() {
 	defer fast.Prog.Dispose()
 	if strings.Contains(fast.Module().String(), "StartRecoverFrameAlias") {
 		t.Fatal("redundant recover alias for promoted method")
+	}
+	traced, err := jsnative.Lower(pkg, checked.Syntax, imports[llssa.PkgRuntime], nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer traced.Prog.Dispose()
+	if traced.FuncOf("main.(*Sibling).Add").Name() == traced.FuncOf("main.(*Wrapper).Add").Name() {
+		t.Fatal("caller-tracking build shared promoted wrappers")
 	}
 	if strings.Contains(ir, "llgo_invoke") {
 		t.Error("unexpected interpreter bridge")

@@ -49,6 +49,7 @@ func Lower(pkg *ssa.Package, syntax []*ast.File, rt *types.Package, globals, noR
 	p.TypeSizes(types.SizesFor("gc", "wasm"))
 	opts := cl.Options{
 		HostNonRecoverMethods:    noRecover,
+		SharePromotedMethods:     globals["__llgo_module_nocallers"],
 		DisableInlineBodyImports: true,
 		ExportRename:             true,
 		ShadowStack:              !globals["__llgo_module_nocallers"],

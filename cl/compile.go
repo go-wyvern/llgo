@@ -105,6 +105,9 @@ type Options struct {
 	// HostNonRecoverMethods contains proven facts from the linked host.
 	// Missing facts keep imported methods conservatively recover-capable.
 	HostNonRecoverMethods map[string]bool
+	// SharePromotedMethods permits a closed dynamic Wasm package to reuse
+	// equivalent pointer-receiver wrappers across local types.
+	SharePromotedMethods bool
 	// PreloadedSyntax means all Program-side source metadata was collected
 	// before lowering and is now shared read-only by backend Programs.
 	PreloadedSyntax bool
@@ -219,6 +222,7 @@ type context struct {
 	nilCheckedPointers   map[ssa.Value]bool
 	vargs                map[*ssa.Alloc][]llssa.Expr // varargs
 	funcs                map[*ssa.Function]llssa.Function
+	promotedMethods      map[promotedMethodKey]promotedMethod
 	variadicErrors       map[*ssa.Function]error
 	llvmIntrinsics       map[*ssa.Function]*llssa.LLVMIntrinsic
 	linkOnceFns          map[*ssa.Function]none
@@ -484,6 +488,9 @@ func (p *context) compileMethodsIf(pkg llssa.Package, typ types.Type, keep func(
 		}
 		if ssaMthd := p.methodValue(mthd); ssaMthd != nil {
 			if keep != nil && !keep(ssaMthd) {
+				continue
+			}
+			if p.promotedMethods != nil && p.compilePromotedMethod(pkg, mthd, ssaMthd) {
 				continue
 			}
 			p.compileFuncDecl(pkg, ssaMthd)
@@ -3576,6 +3583,12 @@ func newPackageEx(prog llssa.Program, ct *CallerTracking, patches Patches, rewri
 		trackCallerFrames:  options.DebuggerFrames || filesUseRuntimeCaller(files) || packageUsesRuntimeCaller(ct, pkg),
 		runtimeCallerFuncs: runtimeCallerFuncSet(ct, pkg),
 		panicSiteFuncs:     recoverPanicSiteFuncSet(ct, pkg),
+	}
+	if options.SharePromotedMethods && len(patches) == 0 && !metaCollect && !options.DeclarationsOnly &&
+		!options.ShadowStack && !options.DebuggerFrames && !options.Debug && !options.DebugSymbols &&
+		!options.Trace && !prog.FuncInfoMetadataEnabled() && !prog.FuncInfoSitesEnabled() &&
+		prog.Target().GOOS == "js" && prog.Target().GOARCH == "wasm" {
+		ctx.promotedMethods = make(map[promotedMethodKey]promotedMethod)
 	}
 	if embedMap != nil {
 		ctx.embedMap = *embedMap

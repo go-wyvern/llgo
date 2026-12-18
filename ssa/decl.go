@@ -565,6 +565,23 @@ func (p Package) newFunc(
 	return ret
 }
 
+// ShareMethodWrapper binds a new, distinctly typed Go method to an existing
+// wrapper body. The caller must prove identical receiver adjustment and target.
+// Never replace a symbol that a prior declaration may already have exposed.
+func (p Package) ShareMethodWrapper(name string, sig *types.Signature, body Function) Function {
+	if p.fns[name] != nil || p.isPreservedName(name) || body.Pkg != p || body.NeedsEnv() || !body.HasBody() {
+		return nil
+	}
+	t := p.Prog.FuncDecl(sig, GoDecl)
+	if t.ll.C != body.impl.GlobalValueType().C {
+		return nil
+	}
+	fn := newFunction(body.impl, t, p, p.Prog, nil, false, false)
+	fn.blks = body.blks
+	p.fns[name] = fn
+	return fn
+}
+
 // FuncOf returns a function by name.
 func (p Package) FuncOf(name string) Function {
 	return p.fns[name]
