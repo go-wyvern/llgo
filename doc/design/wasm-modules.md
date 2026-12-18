@@ -517,3 +517,37 @@ size when a patch was attempted. A rejected update can report a
 Measure the promise for total elapsed time. It includes Worker creation
 and copying the full image back, and excludes initial compiler preparation
 and restarting the game.
+
+### Cold compilation of dynamic modules (5.14)
+
+On a browser host, `interp.JIT` selects compilation to a dynamically
+linked Wasm module. The compiler Worker uses LLGo to lower Go SSA to LLVM
+IR, the LLVM WebAssembly backend to emit an object, LLD to link it and
+Binaryen to prepare suspension points. The image returned by `Compile`
+can also be saved. `Run` dispatches on the image header. The JS loader
+instantiates Wasm with the host's memory and table. The browser engine
+compiles Wasm to machine code. LLVM ORC is not involved in this path.
+Selecting `interp.Interpreter` at compile time instead produces an LLVM
+input for an interpreter-enabled host.
+
+The following optimizations work on the first compilation without a
+previous image or a persistent compiler heap.
+
+* **5.14.1.** The frontend reads the matching host's exported globals
+  before constructing type descriptors. A known descriptor needs only
+  a declaration. This avoids traversing its method signatures and
+  generating reflection bridges that would be discarded by global DCE.
+  Side modules without a static type registry emit method-expression
+  descriptors at explicit uses. Static type registration and builds
+  that track method reachability retain the existing metadata edges.
+  This does not add dynamic type registration. Reflective calls that
+  synthesize a signature at runtime still need a matching call bridge.
+* **5.14.2.** With caller tracking disabled, a synthetic wrapper can
+  project an embedded pointer directly from a value receiver. The spill
+  must be private, and there must be no intervening poll. The forwarded
+  pointer remains rooted. Subsequent nil checks still run. When the
+  Wasm ABI passes a private copy by address, a local method table can
+  use the pointer entry for both slots if the selection passes through
+  an embedded pointer. Ordinary calls and explicit Go method expressions
+  keep their original value ABI. Direct scalar receivers and declared
+  methods keep independent entries.

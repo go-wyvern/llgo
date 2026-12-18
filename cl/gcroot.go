@@ -71,6 +71,16 @@ func (p *context) prepareGCRoots(fn *ssa.Function, hasClosureContext bool) {
 			}
 		}
 	}
+	if prefix := p.promotedReceiverPrefix(fn); prefix != nil {
+		// Only the projected pointer can be live across the forwarding call.
+		// No poll intervenes between entry and the field extraction.
+		delete(planned, fn.Params[0])
+		for _, in := range prefix[:len(prefix)-1] {
+			if value, ok := in.(ssa.Value); ok {
+				delete(planned, value)
+			}
+		}
+	}
 	if p.prog.Target() != nil && p.prog.Target().GOARCH == "wasm" {
 		// A backing allocation keeps all of its views alive. This requires no
 		// whole-program reachability proof, including in ordinary Wasm builds.

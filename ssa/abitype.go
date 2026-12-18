@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 
+	llabi "github.com/xgo-dev/llgo/internal/abi"
 	"github.com/xgo-dev/llgo/internal/genmethod"
 	rabi "github.com/xgo-dev/llgo/runtime/abi"
 	"github.com/xgo-dev/llgo/ssa/abi"
@@ -752,12 +753,20 @@ func (b Builder) abiUncommonMethods(t types.Type, methods []*types.Selection) ll
 	fields := make([]llvm.Value, n)
 	typeName, _ := prog.abi.TypeName(t)
 	dynamic := prog.wasmHostGlobals != nil && b.Pkg.metaBuilder == nil && !prog.enableGoGlobalDCE
+	var indirect *types.Struct
+	if dynamic && prog.wasmHostGlobals["__llgo_module_nocallers"] {
+		indirect = b.wasmIndirectReceiver(t)
+	}
 	for i := 0; i < n; i++ {
 		m := methods[i]
 		obj := m.Obj().(*types.Func)
 		fullName := abiMethodName(obj)
 		name := b.Str(fullName).impl
 		ifn, tfn := b.abiMethodFuncs(t, m)
+		if indirect != nil && promotedThroughPointer(indirect, m.Index()) &&
+			!ifn.IsDeclaration() && !tfn.IsDeclaration() {
+			tfn = ifn
+		}
 		var values []llvm.Value
 		values = append(values, name)
 		ftyp := funcType(prog, m.Type())
@@ -784,6 +793,38 @@ func (b Builder) abiUncommonMethods(t types.Type, methods []*types.Selection) ll
 		}
 	}
 	return llvm.ConstArray(ft.ll, fields)
+}
+
+// The Wasm reflection bridge passes an indirect receiver as the address of
+// a private copy. Its method table can use the pointer entry if the wrapper
+// only projects an embedded pointer from that copy. Keep the original byval
+// declaration for direct calls and ordinary Go method expressions.
+func (b Builder) wasmIndirectReceiver(t types.Type) *types.Struct {
+	n, ok := t.(*types.Named)
+	if !ok || n.TypeArgs().Len() != 0 || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != b.Pkg.Path() {
+		return nil
+	}
+	st, ok := n.Underlying().(*types.Struct)
+	if !ok || !llabi.WasmIndirect(b.Prog.Type(t, GoDecl).ll) {
+		return nil
+	}
+	return st
+}
+
+// The last index selects a method. Stop at the first embedded pointer:
+// the rest of the selection, including any nil checks, is then identical.
+func promotedThroughPointer(st *types.Struct, index []int) bool {
+	for _, i := range index[:len(index)-1] {
+		field := types.Unalias(st.Field(i).Type())
+		if _, ok := field.(*types.Pointer); ok {
+			return true
+		}
+		st, _ = field.Underlying().(*types.Struct)
+		if st == nil {
+			return false
+		}
+	}
+	return false
 }
 
 // abiMethodFuncs returns the interface-call and method-expression entry points

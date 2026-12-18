@@ -3,23 +3,12 @@ package cabi
 import (
 	"slices"
 
+	"github.com/xgo-dev/llgo/internal/abi"
 	"github.com/xgo-dev/llvm"
 )
 
 func elementTypesCount(typ llvm.Type) int {
-	switch typ.TypeKind() {
-	case llvm.VoidTypeKind:
-		return 0
-	case llvm.StructTypeKind:
-		var count int
-		for _, t := range typ.StructElementTypes() {
-			count += elementTypesCount(t)
-		}
-		return count
-	case llvm.ArrayTypeKind:
-		return typ.ArrayLength() * elementTypesCount(typ.ElementType())
-	}
-	return 1
+	return abi.ElementTypesCount(typ)
 }
 
 func elementTypes(td llvm.TargetData, typ llvm.Type) (types []llvm.Type) {
@@ -450,7 +439,7 @@ func (p *TypeInfoWasm) SkipEmptyParams() bool {
 }
 
 func (p *TypeInfoWasm) IsWrapType(ctx llvm.Context, ftyp llvm.Type, typ llvm.Type, index int) bool {
-	return elementTypesCount(typ) >= 2
+	return abi.WasmIndirect(typ)
 }
 
 func (p *TypeInfoWasm) GetTypeInfo(ctx llvm.Context, ftyp llvm.Type, typ llvm.Type, index int) *TypeInfo {
@@ -463,7 +452,7 @@ func (p *TypeInfoWasm) GetTypeInfo(ctx llvm.Context, ftyp llvm.Type, typ llvm.Ty
 	}
 	info.Size = p.Sizeof(typ)
 	info.Align = p.Alignof(typ)
-	if n := elementTypesCount(typ); n >= 2 {
+	if abi.WasmIndirect(typ) {
 		info.Kind = AttrPointer
 		info.Type1 = llvm.PointerType(typ, 0)
 	}

@@ -1469,6 +1469,18 @@ func (p *context) compileBlock(b llssa.Builder, block *ssa.BasicBlock, n int, do
 		}
 	}
 
+	if block.Index == 0 && n == 0 {
+		if prefix := p.promotedReceiverPrefix(block.Parent()); prefix != nil {
+			value := b.Param(0)
+			for _, in := range prefix[2 : len(prefix)-1] {
+				value = b.Field(value, in.(*ssa.FieldAddr).Field)
+			}
+			load := prefix[len(prefix)-1].(*ssa.UnOp)
+			p.bvals[load] = value
+			p.publishGCRoot(b, load, value)
+			instrs = instrs[len(prefix):]
+		}
+	}
 	fnName := block.Parent().Name()
 	cgoReturned := false
 	isCgoCfunc := isCgoCfunc(fnName)

@@ -48,6 +48,9 @@ type Sibling struct{ *api.Counter; marker int }
 type Embedded struct{ api.Counter }
 type Small struct{ marker byte; *api.Counter }
 type Large struct{ marker [32]byte; *api.Counter }
+type Nested struct{ Large }
+func (l Large) Local() int { return int(l.marker[0]) }
+var expression = Large.Add
 type Addable interface{ Add(int) int }
 var byInterface Addable
 var box, promoted any
@@ -60,6 +63,8 @@ func main() {
 	promoted = new(Embedded)
 	promoted = new(Small)
 	promoted = new(Large)
+	promoted = new(Nested)
+	println(expression(Large{Counter: counter}, 1))
 	box = new(atomic.Pointer[api.Counter])
 }`),
 	})
@@ -100,6 +105,37 @@ func main() {
 		}
 	}
 	ir := m.String()
+	// Only a private, indirect receiver can use the pointer entry in a
+	// Wasm method table. Even Wrapper contains a widened {ptr, i32} slot on J32.
+	checkEntry := func(mod llvm.Module, typ, method string, shared bool) {
+		t.Helper()
+		g := mod.NamedGlobal("_llgo_main." + typ)
+		if g.IsNil() || g.IsDeclaration() {
+			t.Fatalf("missing descriptor for %s", typ)
+		}
+		// Method.Ifn_ and Tfn_ are widened J32 pointers {ptr, i32}.
+		methods := g.Initializer().Operand(2)
+		for i := 0; i < methods.OperandsCount(); i++ {
+			entry := methods.Operand(i)
+			ifn, tfn := entry.Operand(2).Operand(0), entry.Operand(3).Operand(0)
+			if !strings.HasSuffix(ifn.Name(), ")."+method) {
+				continue
+			}
+			value := mod.NamedFunction("main." + typ + "." + method)
+			if value.IsNil() || !strings.Contains(value.String(), "byval(%main."+typ+")") {
+				t.Fatalf("%s.%s: missing indirect value receiver", typ, method)
+			}
+			if (shared && tfn != ifn) || (!shared && tfn != value) {
+				t.Errorf("%s.%s: ifn=%s tfn=%s, want shared=%v", typ, method, ifn.Name(), tfn.Name(), shared)
+			}
+			return
+		}
+		t.Fatalf("missing %s.%s", typ, method)
+	}
+	for _, typ := range []string{"Wrapper", "Small", "Large", "Nested"} {
+		checkEntry(m, typ, "Add", true)
+	}
+	checkEntry(m, "Large", "Local", false)
 	for _, part := range []string{"wasm32-unknown-emscripten", "main.init", "main.main", api + ".New", api + ".(*Counter).Add", "+exception-handling"} {
 		if !strings.Contains(ir, part) {
 			t.Errorf("missing %q in native IR", part)
@@ -121,6 +157,7 @@ func main() {
 		t.Fatal(err)
 	}
 	defer traced.Prog.Dispose()
+	checkEntry(traced.Module(), "Large", "Add", false)
 	if traced.FuncOf("main.(*Sibling).Add").Name() == traced.FuncOf("main.(*Wrapper).Add").Name() {
 		t.Fatal("caller-tracking build shared promoted wrappers")
 	}

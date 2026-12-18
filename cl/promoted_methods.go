@@ -1,6 +1,7 @@
 package cl
 
 import (
+	"go/token"
 	"go/types"
 	"slices"
 	"strings"
@@ -80,4 +81,44 @@ func (p *context) compilePromotedMethod(pkg llssa.Package, sel *types.Selection,
 	}
 	p.funcs[f] = fn
 	return true
+}
+
+// promotedReceiverPrefix recognizes go/ssa's spill of a value receiver followed
+// by the load of an embedded pointer. The spill and its address must be private
+// to this projection. All later selections and nil checks stay in the wrapper.
+func (p *context) promotedReceiverPrefix(f *ssa.Function) []ssa.Instruction {
+	if p.promotedMethods == nil || p.safepointEntry || len(f.Blocks) != 1 ||
+		!strings.HasPrefix(f.Synthetic, "wrapper for ") || f.Signature.Recv() == nil {
+		return nil
+	}
+	in := f.Blocks[0].Instrs
+	if len(in) < 4 {
+		return nil
+	}
+	spill, ok := in[0].(*ssa.Alloc)
+	if !ok || spill.Heap || len(*spill.Referrers()) != 2 {
+		return nil
+	}
+	store, ok := in[1].(*ssa.Store)
+	if !ok || store.Addr != spill || store.Val != f.Params[0] || singleNonDebugReferrer(f.Params[0]) != store {
+		return nil
+	}
+	var base ssa.Value = spill
+	for i := 2; i+1 < len(in); i++ {
+		field, ok := in[i].(*ssa.FieldAddr)
+		if !ok || field.X != base || singleNonDebugReferrer(field) != in[i+1] {
+			return nil
+		}
+		if load, ok := in[i+1].(*ssa.UnOp); ok {
+			if load.Op != token.MUL || load.X != field {
+				return nil
+			}
+			if _, ok := types.Unalias(load.Type()).(*types.Pointer); !ok {
+				return nil
+			}
+			return in[:i+2]
+		}
+		base = field
+	}
+	return nil
 }

@@ -92,3 +92,26 @@ func (l *largeAggregateLowerer) useNativeResultStorage(ctx llvm.Context, slot, r
 		l.rewriteStoredResult(ctx, reload, l.td.ABITypeAlignment(reload.Type()))
 	}
 }
+
+// WasmIndirect reports whether the Wasm C ABI passes a private copy of
+// an aggregate by address instead of passing a scalar directly.
+func WasmIndirect(typ llvm.Type) bool {
+	return ElementTypesCount(typ) >= 2
+}
+
+// ElementTypesCount counts scalar leaves, ignoring empty fields.
+func ElementTypesCount(typ llvm.Type) int {
+	switch typ.TypeKind() {
+	case llvm.VoidTypeKind:
+		return 0
+	case llvm.StructTypeKind:
+		var count int
+		for _, t := range typ.StructElementTypes() {
+			count += ElementTypesCount(t)
+		}
+		return count
+	case llvm.ArrayTypeKind:
+		return typ.ArrayLength() * ElementTypesCount(typ.ElementType())
+	}
+	return 1
+}

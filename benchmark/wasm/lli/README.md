@@ -936,3 +936,57 @@ dispatch and reflection, including callbacks used only by the host.
 In the browser artifact, the 53 source functions and closures occupied
 119,151 bytes of the 1,862,706-byte code section (6.4 percent). This is a
 size breakdown. It does not predict how much compile time can be saved.
+
+## 5.14.1 and 5.14.2 · First compilation of a dynamic Wasm module
+
+The compiler now imports known type descriptors before traversing their
+method graphs. It also avoids unnecessary receiver spills and shares
+compatible method table entries. See the [dynamic module design](../../../doc/design/wasm-modules.md#cold-compilation-of-dynamic-modules-514)
+for the ABI checks.
+
+### Project 30746682
+
+With the same source archive, GoJS runtime, O2 and no incremental cache,
+the compiler emitted 1,375 LLVM definitions instead of 4,572. The optimized
+module retained 823 instead of 1,375. The linked and transformed game went
+from 1,997,164 to 833,406 bytes. The two images have the same set of 816
+import and eight export names and kinds. Inspection of the generated LLVM
+IR showed two reflection bridges instead of 3,186 before dead code removal.
+
+Each run used a fresh headless Chrome 159 profile on an Apple M5.
+Worker time includes loading the compiler from a local URL and returning
+the module to the host. First update is measured from Start. After
+drawing sand and water, the test checked for both colors before and after
+a 30-second interval. It counted one Z-key query per game loop and one
+OnEngineUpdate dispatch per engine update. Neither counter measures screen
+presentation. The original 5.13 sample did not instrument engine updates.
+
+| Build and run | Worker s | First update s | Script FPS | Engine FPS | Script p95 ms | Slowest second |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5.13 reference | 39.07 | 42.34 | 60.00 | — | 17.52 | 59 |
+| 5.14 A1 | 17.22 | 20.61 | 51.26 | 51.43 | 20.67 | 48 |
+| 5.14 A2 | 17.14 | 20.61 | 53.65 | 53.75 | 21.09 | 49 |
+| 5.14 A3 | 17.53 | 20.98 | 53.20 | 53.50 | 24.34 | 36 |
+| 5.14 B1 | 23.95 | 27.35 | 46.17 | 46.80 | 27.58 | 36 |
+| 5.14 B2 | 26.00 | 29.82 | 52.65 | 52.88 | 26.28 | 35 |
+| 5.14 B3 | 26.05 | 29.81 | 45.08 | 45.82 | 29.68 | 35 |
+
+Batch A overlapped with cross-target ABI tests. Batch B began after the
+tests exited and a 40-second pause. All six runs generated the same
+SHA-256 and the runtime received and linked those exact bytes. Their
+median Worker time was 20.74 seconds. Three met the 18-second compile
+target. None sustained 60 script updates per second. System load varied,
+so the timings alone cannot identify the cause of the frame rate changes.
+
+A subsequent back-to-back comparison used the same instrumentation for
+both builds. The 5.13 run took 43.95 s to compile and 47.33 s to first
+update, with 45.34 script and 45.71 engine updates/s. The 5.14 run took
+23.10 s and 26.56 s respectively, with 44.04 script and 44.77 engine
+updates/s. Including the extra 5.14 run, three of seven compiles met
+the target and the median was 23.10 s. There was no demonstrated FPS
+improvement.
+
+In a separate editable session, changing a drawing branch took 458 ms
+and changing a particle comparison took 1,297 ms. Each edit changed a
+single Wasm body, and reverting the source reproduced the original hash.
+The drawing edit matched an independent editable build byte for byte.
