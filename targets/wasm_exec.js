@@ -228,6 +228,19 @@
 					this._module.thisProgram = this.argv[0];
 				}
 				this._callMain(this.argv);
+				// Emscripten settles whenDone only after the final rewind. A
+				// fiber that parks again keeps the same completion handler.
+				const asyncify = this._module.Asyncify;
+				while (!this._exited && asyncify?.currData) {
+					if (typeof asyncify.whenDone === "function" && !asyncify.asyncPromiseHandlers) {
+						// An explicit onExit can precede or bypass the rewind.
+						await Promise.race([asyncify.whenDone(), this._exitPromise]);
+					} else {
+						// Older factories may lack the hook. Never replace the
+						// single waiter if a host call already owns it.
+						await new Promise(resolve => setTimeout(resolve, 0));
+					}
+				}
 			} catch (error) {
 				if (error?.name === "ExitStatus" && Number.isInteger(error.status)) {
 					this._notifyExit(error.status);
@@ -235,24 +248,7 @@
 					throw error;
 				}
 			}
-			if (!this._exited) {
-				await new Promise(resolve => {
-					const tick = () => {
-						if (this._exited) {
-							resolve();
-							return;
-						}
-						const asyncify = this._module && this._module.Asyncify;
-						if (!(asyncify && asyncify.currData)) {
-							this._notifyExit(0);
-							resolve();
-							return;
-						}
-						setTimeout(tick, 0);
-					};
-					tick();
-				});
-			}
+			if (!this._exited) this._notifyExit(0);
 			return await this._exitPromise;
 		}
 	};

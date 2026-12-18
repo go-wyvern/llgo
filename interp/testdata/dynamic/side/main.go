@@ -155,7 +155,48 @@ func checkGuards() {
 	}
 }
 
+// Keep a batch of suspended fibers live across a collection, then reuse
+// their storage in the next batch. The only saved pointer into each block
+// is an interior pointer on the suspended stack.
+//
+//go:noinline
+func interior(i byte) *byte {
+	p := new(block)
+	p[size-7] = i
+	return &p[size-7]
+}
+
+func checkFibers() {
+	const batch = 24
+	for round := range 2 {
+		ready, resume, done := make(chan bool), make(chan bool), make(chan byte)
+		for i := range batch {
+			go func(i byte) {
+				p := interior(i)
+				ready <- true
+				<-resume
+				done <- *p
+			}(byte(round*batch + i + 1))
+		}
+		for range batch {
+			<-ready
+		}
+		runtime.GC()
+		close(resume)
+		var seen [batch]bool
+		for range batch {
+			idx := int(<-done) - round*batch - 1
+			if idx < 0 || idx >= batch || seen[idx] {
+				panic("damaged suspended fiber root")
+			}
+			seen[idx] = true
+		}
+		runtime.Gosched()
+	}
+}
+
 func main() {
+	checkFibers()
 	checkBoxes()
 	checkGuards()
 	for i := range 2 {

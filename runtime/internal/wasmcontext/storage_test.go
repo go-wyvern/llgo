@@ -165,3 +165,22 @@ func TestStackCacheMixedSizes(t *testing.T) {
 		t.Fatal("wrong sized stack or retained reference")
 	}
 }
+
+func TestCachedStackScanExclusions(t *testing.T) {
+	var cache stackCache
+	stack := new([2]byte)
+	a := stackPair{unsafe.Pointer(&stack[0]), unsafe.Pointer(new(byte))}
+	b := stackPair{unsafe.Pointer(new(byte)), unsafe.Pointer(new(byte))}
+	if !cache.put(a, 512<<10, 512<<10) || !cache.put(b, defaultStackSize, defaultStackSize) {
+		t.Fatal("cache rejected a cleared stack pair")
+	}
+	if cache.contains(nil) || cache.contains(unsafe.Pointer(&stack[1])) || !cache.contains(a.stack) || !cache.contains(a.asyncify) {
+		t.Fatal("only exact idle stack bases should be excluded")
+	}
+	if cache.take(512<<10) != a || cache.contains(a.stack) || cache.contains(a.asyncify) {
+		t.Fatal("reactivated stack is still excluded from scanning")
+	}
+	if !cache.contains(b.stack) || !cache.contains(b.asyncify) || cache.take(0) != b || cache.contains(b.asyncify) {
+		t.Fatal("incorrect exclusion after removing a non-last pair")
+	}
+}

@@ -2,7 +2,11 @@
 
 package tinygogc
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"github.com/xgo-dev/llgo/runtime/internal/wasmcontext"
+)
 
 const trackAtomicHeads = true
 
@@ -24,3 +28,13 @@ func clearInterfaceBoxes() { InterfaceBoxes = [64]unsafe.Pointer{} }
 // the whole heap when scanning wide collections of boxed values. Store
 // block indices, not addresses, and retain the normal overflow fallback.
 var markWork [4096]uintptr
+
+// Cached stacks are still explicitly rooted. Always trace the intrusive
+// list links, even when the entire stack payload is known to be clear.
+func stackScanEnd(start, end uintptr) uintptr {
+	const header = unsafe.Sizeof(rootAllocation{})
+	if end-start >= header+AtomicMinSize && wasmcontext.CachedStack(unsafe.Pointer(start+header)) {
+		return start + header
+	}
+	return end
+}

@@ -7,3 +7,5 @@ const trackAtomicHeads = false
 func clearInterfaceBoxes() {}
 
 var markWork [0]uintptr
+
+func stackScanEnd(_, end uintptr) uintptr { return end }

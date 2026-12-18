@@ -2,16 +2,19 @@ package wasmcontext
 
 import "unsafe"
 
-// Cache at most sixteen cleared pairs (16 MiB) for short-lived goroutines.
+// Keep one batch of short-lived goroutines across event callbacks. At
+// 128 KiB per stack this holds 8 MiB, at the 512 KiB limit at most 32 MiB.
 // The single-worker scheduler serializes all calls. Buffers remain explicitly
 // rooted until the next Init takes ownership of the pair.
 type stackPair struct {
 	stack, asyncify unsafe.Pointer
 }
 
+const stackCacheSize = 32
+
 type stackCache struct {
-	pairs [16]stackPair
-	sizes [16]uintptr
+	pairs [stackCacheSize]stackPair
+	sizes [stackCacheSize]uintptr
 	n     int
 }
 
@@ -41,4 +44,15 @@ func (p *stackCache) put(pair stackPair, size, asyncSize uintptr) bool {
 	p.pairs[p.n] = pair
 	p.n++
 	return true
+}
+
+// contains accepts only an exact payload base. The scheduler clears both
+// stacks before publishing the pair and removes it before either is used.
+func (p *stackCache) contains(ptr unsafe.Pointer) bool {
+	for i := 0; i < p.n; i++ {
+		if ptr == p.pairs[i].stack || ptr == p.pairs[i].asyncify {
+			return true
+		}
+	}
+	return false
 }

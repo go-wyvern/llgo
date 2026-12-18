@@ -41,7 +41,7 @@ func testDynamicModule(t *testing.T, release bool) {
 	conf.PCLNMode, conf.PCLNModeSet = build.PCLNNone, true
 	conf.OptLevel = optlevel.O1
 	if release {
-		conf.Tags += ",llgo.wasm.nocallers"
+		conf.Tags += ",llgo.wasm.nocallers,llgo.wasm.fibercache"
 		conf.OptLevel = optlevel.O3
 	}
 	conf.OutFile = filepath.Join(dir, "host.wasm")

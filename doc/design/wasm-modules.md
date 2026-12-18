@@ -91,8 +91,8 @@ return ctx.CompileIR("main.go", src)
 ```
 
 The optional single-worker fiber cache now also supports matching custom
-stack sizes up to 512 KiB. At most sixteen cleared stack pairs are retained (up to 16 MiB). Select
-the stack budget at host build time. The default is unchanged.
+stack sizes up to 512 KiB. Select the stack budget at host build time.
+The default stack size is unchanged.
 
 ## 3.8.6
 
@@ -159,3 +159,35 @@ Run `go test -count=1 -run '^TestDynamicModule$' ./interp` with the LLGo
 WebAssembly toolchain and Node available. Both host profiles exercise a
 saved script compiled with and without host metadata, repeated loading,
 cross-module recovery, GC and suspended callbacks.
+
+## 3.8.8
+
+The single-worker JS host can retain up to 32 pairs of cleared Fiber and
+Asyncify stacks with `llgo.wasm.fibercache`. The cache grows on demand and
+uses up to 8 MiB for 128 KiB stacks or 32 MiB for 512 KiB stacks. The
+previous limit was 16 pairs. Each pair is reused only at its own size.
+The dynamic collector still traces the root list links of an idle stack.
+It scans the entire payload again as soon as the pair leaves the cache.
+
+On the single-worker dynamic JS target, marking filters non-heap words
+against the usable segment before looking up block metadata. When sweeping
+an aligned group of 16 blocks, the collector can release unmarked objects
+together if no tail belongs to a live object. The allocator clears the
+entire block range, including padding, before reuse. Bytes in free blocks
+can remain in linear memory until then. Explicit root release continues
+to clear storage immediately.
+
+The JS loader waits for Asyncify completion or program exit. It keeps the
+polling fallback for older factories and those with an existing waiter.
+The loader leaves browser animation timing and vertical sync alone. To
+measure a frame-driven host, compare foreground animation callbacks with
+actual script updates. Record collection counts and callback durations
+separately. A callback that coincides with GC also includes user work.
+
+Run the following checks with the matching LLGo WebAssembly tools and Node:
+
+```sh
+(cd runtime && go test ./internal/runtime/tinygogc ./internal/wasmcontext)
+go test ./internal/build -run 'TestWasmGCSegmentBoundariesAndSweep|TestGoJSLoaderJavaScript'
+go test -count=1 ./interp -run '^TestDynamicModule$'
+```

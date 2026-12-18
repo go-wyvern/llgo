@@ -20,8 +20,8 @@ func TestWasmGCSegmentBoundariesAndSweep(t *testing.T) {
 	source.WriteString(gcSegmentWorkloadSource)
 	functions := map[string]bool{"gcAddressOfIn": true, "gcStateByteOfIn": true,
 		"gcStateFromByteIn": true, "gcStateOfIn": true, "gcSetStateIn": true,
-		"gcMarkFreeIn": true, "gcUnmarkIn": true, "gcFindHeadIn": true, "gcFindNextIn": true, "sweep": true}
-	for _, name := range []string{"segments.go", "segment_lookup.go", "gc_tinygo.go"} {
+		"clearAllocation": true, "gcMarkFreeIn": true, "gcUnmarkIn": true, "gcFindHeadIn": true, "gcFindNextIn": true, "sweep": true}
+	for _, name := range []string{"segments.go", "segment_lookup.go", "sweep_word.go", "gc_tinygo.go"} {
 		file, err := parser.ParseFile(fset, filepath.Join("..", "..", "runtime", "internal", "runtime", "tinygogc", name), nil, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -81,6 +81,8 @@ const (
  bytesPerBlock = wordsPerBlock * unsafe.Sizeof(uintptr(0))
 )
 const maxHeapSegments = 128
+const gcDebug = false
+var trackAtomicHeads bool
 var segmentedHeap = true
 var endBlock uintptr
 var gcFrees, gcFreedBlocks uint64
@@ -176,6 +178,52 @@ func TestSweepMetadataBatches(t *testing.T) {
    }
    if keep && (gcFrees != 0 || gcFreedBlocks != 0) || !keep && (gcFrees != 1 || gcFreedBlocks != 40) {
     t.Fatalf("incorrect freed counts: %d objects, %d blocks", gcFrees, gcFreedBlocks)
+   }
+   runtime.KeepAlive(data)
+  }
+ }
+}
+func TestMixedSweepWords(t *testing.T) {
+ defer func(){ trackAtomicHeads = false }()
+ for _, bulk := range []bool{false,true} {
+  trackAtomicHeads = bulk
+  for offset := uintptr(0); offset < 8; offset++ {
+   resetHeap()
+   data := make([]byte, 8192)
+   base := uintptr(unsafe.Pointer(&data[0]))
+   if !addHeapSegment(base,base+8192-offset) { t.Fatal("segment rejected") }
+   segment := &heapSegments[0]
+   // A live tail extends into a word containing dead heads. The last
+   // dead object extends across another word before the next live head.
+   heads := uint64(0)
+   for b := uintptr(0); b < 160; b++ {
+    state := uint8(blockStateTail)
+    if b == 0 || b == 150 { state = blockStateMark
+    } else if b >= 33 && b <= 123 && b%3 == 0 { state = blockStateHead; heads++ }
+    gcSetStateIn(segment, b, state)
+    c.Memset(unsafe.Pointer(gcAddressOfIn(segment,b)),42,bytesPerBlock)
+   }
+   free := sweep()
+   if free != (segment.last-43)*bytesPerBlock || gcFrees != heads || gcFreedBlocks != 117 {
+    t.Fatalf("bulk %v offset %d: free %d objects %d blocks %d",bulk,offset,free,gcFrees,gcFreedBlocks)
+   }
+   for b := uintptr(0); b < 160; b++ {
+    want, state := uintptr(0), uint8(blockStateFree)
+    if b < 33 || b >= 150 { want,state = 42,blockStateTail }
+    if b == 0 || b == 150 { state = blockStateHead }
+    if gcStateOfIn(segment,b) != state {
+     t.Fatalf("bulk %v offset %d: corrupt state for block %d",bulk,offset,b)
+    }
+    if bulk && state == blockStateFree {
+     // Reuse the entire run in three-block allocations. A one-byte
+     // final fragment must not expose any stale pointer in the padding.
+     if b%3 == 0 { clearAllocation(segment,b,3,2*bytesPerBlock+1) }
+    }
+    for i := uintptr(0); i < bytesPerBlock; i++ {
+     if uintptr(*(*byte)(unsafe.Pointer(gcAddressOfIn(segment,b)+i))) != want {
+      t.Fatalf("bulk %v offset %d: corrupt byte %d in block %d",bulk,offset,i,b)
+     }
+    }
    }
    runtime.KeepAlive(data)
   }

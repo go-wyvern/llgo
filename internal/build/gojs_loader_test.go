@@ -495,9 +495,9 @@ function runtimeFactory(kind) {
     return module;
   };
 }
-async function runKind(kind, argv) {
+async function runFactory(factory, argv, schedule = setTimeout) {
   const rt = vm.createContext({console, TextDecoder, TextEncoder, ArrayBuffer, Uint8Array, DataView, WebAssembly,
-    crypto: {getRandomValues() {}}, performance: {now() {return 0}}, URL, setTimeout, LLGoModule: runtimeFactory(kind)});
+    crypto: {getRandomValues() {}}, performance: {now() {return 0}}, URL, setTimeout: schedule, LLGoModule: factory});
   vm.runInContext(source, rt);
   const go = vm.runInContext('new Go()', rt);
   const records = [];
@@ -510,17 +510,73 @@ async function runKind(kind, argv) {
   return {code, records, ms: Date.now()-started, argc: go._module.seenArgc};
 }
 (async () => {
-  const sync = await runKind('sync');
+  const sync = await runFactory(runtimeFactory('sync'));
   assert.equal(sync.code, 0);
   assert.deepEqual(sync.records, [0]);
-  const exited = await runKind('exit');
+  const exited = await runFactory(runtimeFactory('exit'));
   assert.equal(exited.code, 7);
   assert.deepEqual(exited.records, [7]);
-  const args = await runKind('sync', ['custom-name', 'hello']);
+  const args = await runFactory(runtimeFactory('sync'), ['custom-name', 'hello']);
   assert.equal(args.argc, 2);
-  const sleep = await runKind('sleep');
+  const sleep = await runFactory(runtimeFactory('sleep'));
   assert.equal(sleep.code, 0);
   assert.ok(sleep.ms >= 15);
+
+  // Emscripten has one asyncPromiseHandlers slot. A scheduler rewind
+  // that parks a new fiber must keep waiting for the original operation.
+  const watchdog = setTimeout(() => assert.fail('Go.run did not complete'), 5000);
+  try {
+    for (const kind of ['resume', 'onExit', 'exitStatus', 'error', 'busy']) {
+      let waits = 0;
+      const existing = kind === 'busy' ? {} : null;
+      const asyncify = {
+        currData: 1,
+        asyncPromiseHandlers: existing,
+        whenDone() {
+          assert.equal(this.asyncPromiseHandlers, null);
+          waits++;
+          return new Promise((resolve, reject) => {
+            this.asyncPromiseHandlers = {resolve, reject};
+          });
+        },
+      };
+      const run = runFactory(options => {
+        options.instantiateWasm({}, () => {});
+        return { Asyncify: asyncify, callMain() {
+          setImmediate(() => {
+            if (existing) {
+              assert.equal(asyncify.asyncPromiseHandlers, existing);
+              asyncify.currData = null;
+              return;
+            }
+            const waiter = asyncify.asyncPromiseHandlers;
+            assert.ok(waiter);
+            asyncify.currData = 2;
+            setImmediate(() => {
+              assert.equal(asyncify.asyncPromiseHandlers, waiter);
+              if (kind === 'onExit') return options.onExit(8);
+              asyncify.currData = null;
+              asyncify.asyncPromiseHandlers = null;
+              if (kind === 'exitStatus') waiter.reject({name: 'ExitStatus', status: 9});
+              else if (kind === 'error') waiter.reject(new Error('rewind failed'));
+              else waiter.resolve();
+            });
+          });
+        }};
+      }, undefined, existing ? setTimeout : () => assert.fail('polled Asyncify'));
+      if (kind === 'error') {
+        await assert.rejects(run, /rewind failed/);
+      } else {
+        const result = await run;
+        const code = kind === 'onExit' ? 8 : kind === 'exitStatus' ? 9 : 0;
+        assert.equal(result.code, code);
+        assert.deepEqual(result.records, [code]);
+      }
+      assert.equal(waits, existing ? 0 : 1);
+    }
+  } finally {
+    clearTimeout(watchdog);
+  }
 })().catch(err => { console.error(err); process.exit(1); });
 `
 	cmd := exec.Command(node, "-e", script, loader)

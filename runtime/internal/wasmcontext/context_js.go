@@ -101,3 +101,9 @@ func (ctx *Context) Close(free func(unsafe.Pointer)) {
 	}
 	*ctx = Context{}
 }
+
+// CachedStack reports whether the single worker owns a cleared, idle stack.
+// It must only be called with that worker stopped for collection.
+func CachedStack(ptr unsafe.Pointer) bool {
+	return reuseStacks && stacks.contains(ptr)
+}

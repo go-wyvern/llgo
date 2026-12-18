@@ -497,7 +497,7 @@ func Alloc(size uintptr) unsafe.Pointer {
 					gcSetStateIn(segment, i, blockStateTail)
 				}
 			}
-			ret := c.Memset(unsafe.Pointer(gcAddressOfIn(segment, thisAlloc)), 0, size)
+			ret := clearAllocation(segment, thisAlloc, neededBlocks, size)
 			hooks := finalizerHooks
 			unlock(&gcMutex)
 			if hooks != nil {
@@ -507,6 +507,16 @@ func Alloc(size uintptr) unsafe.Pointer {
 			return ret
 		}
 	}
+}
+
+// Bulk sweeping can leave old bytes in free blocks on the single JS worker.
+// Clear the full run before releasing the lock. The collector scans padding
+// and Realloc can copy up to the block boundary.
+func clearAllocation(segment *heapSegment, head, blocks, size uintptr) unsafe.Pointer {
+	if trackAtomicHeads && !gcDebug {
+		size = blocks * bytesPerBlock
+	}
+	return c.Memset(unsafe.Pointer(gcAddressOfIn(segment, head)), 0, size)
 }
 
 func Realloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
@@ -646,9 +656,17 @@ func markRoots(start, end uintptr) {
 	if end-start < gcScanWordSize {
 		return
 	}
+	// The single JS worker cannot grow or relocate its only segment during
+	// marking. Filter non-pointers before calling into the root walker.
+	var lo, span uintptr
+	if trackAtomicHeads {
+		lo, span = heapSegments[0].start, heapSegments[0].last*bytesPerBlock
+	}
 	for addr := start; addr <= end-gcScanWordSize; addr += gcScanWordSize {
 		root := loadGCScanWord(addr)
-		markRoot(root)
+		if !trackAtomicHeads || root-lo < span {
+			markRoot(root)
+		}
 	}
 }
 
@@ -678,6 +696,11 @@ func startMark(root uintptr) {
 		}
 		start, end := gcAddressOfIn(segment, block), gcAddressOfIn(segment, endBlock)
 
+		var lo, span uintptr
+		if trackAtomicHeads {
+			lo, span = segment.start, segment.last*bytesPerBlock
+			end = stackScanEnd(start, end)
+		}
 		for addr := start; addr != end; addr += gcScanWordSize {
 			// Fiber buffers contain large zero-filled spans. On Memory32, skip
 			// four null pointer words at once without skipping either half of
@@ -690,30 +713,41 @@ func startMark(root uintptr) {
 			}
 			// Load the word.
 			word := loadGCScanWord(addr)
-			if word == 0 {
-				continue
-			}
-
-			referencedSegment := segmentForAddress(word)
-			if referencedSegment == nil {
-				// Not a heap pointer.
-				continue
+			referencedSegment := segment
+			if trackAtomicHeads {
+				// The unsigned offset also rejects words below the heap.
+				if word-lo >= span {
+					continue
+				}
+			} else {
+				if word == 0 {
+					continue
+				}
+				referencedSegment = segmentForAddress(word)
+				if referencedSegment == nil {
+					continue
+				}
 			}
 
 			// Find the corresponding memory block.
 			referencedBlock := referencedSegment.first + (word-referencedSegment.start)/bytesPerBlock
 
-			if gcStateOfIn(referencedSegment, referencedBlock) == blockStateFree {
+			state := gcStateOfIn(referencedSegment, referencedBlock)
+			if state == blockStateFree {
 				// The to-be-marked object doesn't actually exist.
 				// This is probably a false positive.
 				continue
 			}
 
-			// Move to the block's head.
-			referencedBlock = gcFindHeadForMark(referencedBlock)
+			// Only interior pointers need a head lookup. Finalizers must also
+			// see references to objects that have already been marked.
+			if state == blockStateTail {
+				referencedBlock = gcFindHeadForMark(referencedBlock)
+				state = gcStateOfIn(referencedSegment, referencedBlock)
+			}
 			noteFinalizerReference(referencedBlock)
 
-			if gcStateOfIn(referencedSegment, referencedBlock) == blockStateMark {
+			if state == blockStateMark {
 				// The block has already been marked by something else.
 				continue
 			}
@@ -810,11 +844,21 @@ func sweep() (freeBytes uintptr) {
 						block += blocksPerStateWord - 1
 						continue
 					}
-					if states == blockStateWordAllTails {
-						if freeCurrentObject {
+					var heads uint64
+					if trackAtomicHeads && !gcDebug && states != blockStateWordAllTails {
+						heads = deadSweepHeads(states, freeCurrentObject)
+					}
+					if states == blockStateWordAllTails || heads != 0 {
+						if freeCurrentObject || heads != 0 {
 							*(*uint32)(unsafe.Pointer(metadata)) = 0
-							c.Memset(unsafe.Pointer(gcAddressOfIn(segment, block)), 0, blocksPerStateWord*bytesPerBlock)
+							// On the single worker, defer the large payload write
+							// to clearAllocation. No free block is scanned.
+							if !trackAtomicHeads || gcDebug {
+								c.Memset(unsafe.Pointer(gcAddressOfIn(segment, block)), 0, blocksPerStateWord*bytesPerBlock)
+							}
+							gcFrees += heads
 							freed += blocksPerStateWord
+							freeCurrentObject = true
 						}
 						block += blocksPerStateWord - 1
 						continue
