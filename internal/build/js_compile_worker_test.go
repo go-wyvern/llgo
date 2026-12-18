@@ -142,10 +142,13 @@ const watchdog = setTimeout(() => { throw Error('unsettled compile'); }, 5000);
 
   for (const optLevel of [-1, 3, 0.5, "1", null])
     await assert.rejects(compile({optLevel}), /optLevel/);
+  host.noSuspend = 'pkg.leaf';
   const profiled = compile({profile:true, optLevel:0});
+  delete host.noSuspend;
   const monitor = workers.at(-1);
   const instrumented = realm('llgo.compile', (emit, mark, stats, level) => {
     assert.equal(level, 0);
+    assert.equal(instrumented.__llgoDynamic.noSuspend, 'pkg.leaf');
     mark('go');
     stats.functions = 9;
     emit();

@@ -23,6 +23,7 @@
             globals: host.globals, noRecover: host.noRecover};
         // Only the opt-in flag crosses the structured clone boundary.
         if (onProgress) request.progress = true;
+        if (host.noSuspend) request.noSuspend = host.noSuspend;
         if (profile) request.profile = true;
         if (optLevel !== undefined) request.optLevel = optLevel;
         const worker = new Worker(new URL(loader, location.href), {name});
@@ -65,7 +66,7 @@
     if (typeof DedicatedWorkerGlobalScope === "undefined" ||
         !(globalThis instanceof DedicatedWorkerGlobalScope) || globalThis.name !== name) return;
 
-    async function compile({wasm, entry, args, globals, noRecover, progress, profile, optLevel}) {
+    async function compile({wasm, entry, args, globals, noRecover, noSuspend, progress, profile, optLevel}) {
         if (entry in globalThis) throw new Error("LLGo: compiler entry already exists: " + entry);
         const response = await fetch(wasm);
         if (!response.ok) throw new Error("LLGo: compiler HTTP " + response.status);
@@ -84,6 +85,7 @@
             let image, count = 0;
             linker.globals = globals;
             linker.noRecover = noRecover;
+            linker.noSuspend = noSuspend;
             linker.publishModule = bytes => { image = bytes; count++; };
             linker.optLevel = optLevel;
             let last;

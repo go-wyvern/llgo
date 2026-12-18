@@ -1,5 +1,7 @@
 #include "pass.h"
 #include "wasm-binary.h"
+#include <string_view>
+#include <unordered_set>
 
 // The caller holds the compiler lock until it has copied the result.
 static wasm::BufferWithRandomAccess buffer;
@@ -11,7 +13,8 @@ extern "C" void llgo_release_wasm() {
 extern "C" void llgo_release_linked();
 
 // Only called on the object just linked by our LLD.
-extern "C" const char *llgo_asyncify(const char *data, size_t *size) {
+extern "C" const char *llgo_asyncify(const char *data, size_t *size,
+                                    const char *leaves, size_t length, uint32_t *count) {
     wasm::Module module;
     module.features.setMutableGlobals();
     module.features.setExceptionHandling();
@@ -27,6 +30,38 @@ extern "C" const char *llgo_asyncify(const char *data, size_t *size) {
     reader.read();
     wasm::PassOptions options;
     options.arguments["asyncify-import-globals"] = "1";
+    // Keep all indirect calls and every unknown import in Asyncify's graph.
+    // Match the exact base name here. Go symbols can contain wildcards and
+    // commas, so they cannot safely be passed as an Asyncify pattern list.
+    *count = 0;
+    const wasm::Name env("env"), sync("llgo_sync");
+    if (length) {
+        for (auto& f : module.functions) {
+            if (f->imported() && f->module != env) {
+                length = 0;
+                break;
+            }
+        }
+    }
+    if (length) {
+        std::unordered_set<std::string_view> names;
+        std::string_view rest(leaves, length);
+        while (!rest.empty()) {
+            auto end = rest.find('\0');
+            names.insert(rest.substr(0, end));
+            if (end == rest.npos)
+                break;
+            rest.remove_prefix(end + 1);
+        }
+        for (auto& f : module.functions) {
+            if (f->imported() && names.contains(f->base.toString())) {
+                f->module = sync;
+                ++*count;
+            }
+        }
+        if (*count)
+            options.arguments["asyncify-imports"] = "env.*";
+    }
     wasm::PassRunner runner(&module, options);
     // Native packages can have hundreds of identical promoted-method
     // wrappers. Deduplicate before instrumenting their control flow.
@@ -40,6 +75,12 @@ extern "C" const char *llgo_asyncify(const char *data, size_t *size) {
     runner.add("vacuum");
     runner.add("reorder-locals");
     runner.run();
+    if (*count) {
+        for (auto& f : module.functions) {
+            if (f->imported() && f->module == sync)
+                f->module = env;
+        }
+    }
     buffer.clear();
     wasm::WasmBinaryWriter writer(&module, buffer, options);
     writer.setNamesSection(false);

@@ -91,6 +91,7 @@ globalThis.Go.prototype._installDynamicModules = function(host) {
         }
     }
     load.noRecover = this._hostNoRecover;
+    load.noSuspend = this._hostNoSuspend;
     load.globals = Object.keys(host).filter(k => host[k] instanceof WebAssembly.Global).join("\0");
     globalThis.__llgoDynamic = load;
     this._exitPromise.then(() => { if (globalThis.__llgoDynamic === load) delete globalThis.__llgoDynamic; });

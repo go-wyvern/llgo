@@ -128,6 +128,16 @@ func testGoJSLoaderMethodFacts(t *testing.T, tags string) {
 	if err := os.WriteFile(driver, []byte("factory"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	// (module (func (export "leaf"))) has no calls or suspension points.
+	module := []byte{
+		0, 97, 115, 109, 1, 0, 0, 0,
+		1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0,
+		7, 8, 1, 4, 'l', 'e', 'a', 'f', 0, 0,
+		10, 4, 1, 2, 0, 0x0b,
+	}
+	if err := os.WriteFile(filepath.Join(root, "app.wasm"), module, 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := publishGoJSLoaderFrom(ctx, driver, false, root, "(p.A).X", "(*p.B).Y"); err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +147,9 @@ func testGoJSLoaderMethodFacts(t *testing.T, tags string) {
 	}
 	if !strings.Contains(string(b), "Go.compileInWorker") {
 		t.Fatal("missing compile worker in dynamic host loader")
+	}
+	if !strings.Contains(string(b), `LLGoModule.llgoNoSuspend = "leaf";`) {
+		t.Fatal("host leaf fact missing from loader")
 	}
 }
 

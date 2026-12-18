@@ -159,6 +159,7 @@
 			const factory = implementationFactory(options);
 			// A page can load multiple hosts before choosing one by URL.
 			this._hostNoRecover = factory.llgoNoRecover;
+			this._hostNoSuspend = factory.llgoNoSuspend;
 			this._factoryPromise = Promise.resolve(factory({
 				// Match Go's wasm_exec.js: program output goes through fs.writeSync.
 				// Emscripten print/printErr already strip the trailing newline.

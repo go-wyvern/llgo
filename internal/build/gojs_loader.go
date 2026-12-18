@@ -26,6 +26,7 @@ import (
 
 	"github.com/xgo-dev/llgo/internal/crosscompile"
 	"github.com/xgo-dev/llgo/internal/env"
+	"github.com/xgo-dev/llgo/internal/wasmdebug"
 )
 
 const (
@@ -153,6 +154,15 @@ func publishGoJSLoaderFrom(ctx *context, driverOutput string, verbose bool, root
 		if len(methods) > 0 {
 			names, _ := json.Marshal(strings.Join(methods, "\x00"))
 			loader = fmt.Appendf(loader, "\nglobalThis.LLGoModule.llgoNoRecover = %s;\n", names)
+		}
+		// Prove leaf imports against the final host, including any linker
+		// transformations. Missing facts leave all imports instrumented.
+		path := strings.TrimSuffix(driverOutput, filepath.Ext(driverOutput)) + ".wasm"
+		if image, err := os.ReadFile(path); err == nil {
+			if leaves, err := wasmdebug.NonSuspendingExports(image); err == nil && len(leaves) > 0 {
+				names, _ := json.Marshal(strings.Join(leaves, "\x00"))
+				loader = fmt.Appendf(loader, "\nglobalThis.LLGoModule.llgoNoSuspend = %s;\n", names)
+			}
 		}
 	}
 	combined := combineGoJSExec(goJSWasmModuleName(ctx, driverOutput), factory, loader)

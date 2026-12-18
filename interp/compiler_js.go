@@ -87,12 +87,16 @@ func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
 	if value := exports.Get("optLevel"); value.Type() == js.TypeNumber {
 		level = uint32(value.Int())
 	}
+	var leaves []byte
+	if value := exports.Get("noSuspend"); value.Type() == js.TypeString {
+		leaves = []byte(value.String())
+	}
 	stats := exports.Get("compileStats")
 	if stats.Type() != js.TypeObject {
-		return llivm.CompileModule(out, nil, level)
+		return llivm.CompileModule(out, nil, level, leaves)
 	}
 	var profile llivm.Profile
-	image, err := llivm.CompileModule(out, &profile, level)
+	image, err := llivm.CompileModule(out, &profile, level, leaves)
 	if err == nil {
 		stats.Set("optLevel", int(level))
 		stats.Set("functions", profile.Functions)
@@ -105,6 +109,7 @@ func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
 		stats.Set("linkedBytes", profile.LinkedBytes)
 		stats.Set("disposeMs", profile.DisposeMs)
 		stats.Set("asyncifyMs", profile.AsyncifyMs)
+		stats.Set("leafImports", int(profile.LeafImports))
 	}
 	return image, err
 }

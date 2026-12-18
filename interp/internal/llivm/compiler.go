@@ -12,7 +12,7 @@ import (
 )
 
 //go:linkname asyncify C.llgo_asyncify
-func asyncify(wasm *byte, size *uint32) *byte
+func asyncify(wasm *byte, size *uint32, leaves *byte, length uint32, count *uint32) *byte
 
 //go:linkname releaseWasm C.llgo_release_wasm
 func releaseWasm()
@@ -32,6 +32,7 @@ type Profile struct {
 	Functions, VerifyMs, OptimizeMs, OptimizedFunctions float64
 	CodegenMs, ObjectBytes, LinkMs, LinkedBytes         float64
 	DisposeMs, AsyncifyMs                               float64
+	LeafImports                                         uint32
 }
 
 var compilerMu sync.Mutex
@@ -39,7 +40,7 @@ var compilerMu sync.Mutex
 // CompileModule takes ownership of the lowered program. Once LLD has
 // finished, its result is independent of the LLVM context. Release the
 // latter before Binaryen constructs a second in-memory representation.
-func CompileModule(pkg llssa.Package, profile *Profile, level uint32) ([]byte, error) {
+func CompileModule(pkg llssa.Package, profile *Profile, level uint32, leaves []byte) ([]byte, error) {
 	compilerMu.Lock()
 	defer compilerMu.Unlock()
 	var size uint32
@@ -52,7 +53,7 @@ func CompileModule(pkg llssa.Package, profile *Profile, level uint32) ([]byte, e
 	if profile != nil {
 		profile.DisposeMs = now() - start
 	}
-	return linkedBytes(p, size, profile)
+	return linkedBytes(p, size, profile, leaves)
 }
 
 // CompileWasm emits a dylink side module from trusted, wasm32 LLGo IR.
@@ -66,10 +67,10 @@ func CompileWasm(ir []byte) ([]byte, error) {
 	var size uint32
 	p := compileWasm(&ir[0], uint32(len(ir)), &size)
 	runtime.KeepAlive(ir)
-	return linkedBytes(p, size, nil)
+	return linkedBytes(p, size, nil, nil)
 }
 
-func linkedBytes(p *byte, size uint32, profile *Profile) ([]byte, error) {
+func linkedBytes(p *byte, size uint32, profile *Profile, leaves []byte) ([]byte, error) {
 	if p == nil {
 		return nil, errors.New("LLVM returned no result")
 	}
@@ -84,8 +85,11 @@ func linkedBytes(p *byte, size uint32, profile *Profile) ([]byte, error) {
 	if profile != nil {
 		start = now()
 	}
-	p = asyncify(p, &size)
+	var count uint32
+	p = asyncify(p, &size, unsafe.SliceData(leaves), uint32(len(leaves)), &count)
+	runtime.KeepAlive(leaves)
 	if profile != nil {
+		profile.LeafImports = count
 		profile.AsyncifyMs = now() - start
 	}
 	defer releaseWasm()

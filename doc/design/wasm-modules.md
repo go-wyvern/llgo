@@ -380,6 +380,12 @@ async function compile(files, signal) {
   They keep the same dynamic ABI and Asyncify handling. Profile a real
   application before choosing a lower level. A faster optimizer can leave
   more work for code generation, Asyncify and the running program.
+* A newly built host loader also carries a list of non-suspending leaf
+  exports derived from its linked Wasm. Distribute the loader with that
+  exact host. The worker skips Asyncify handling for these direct imports
+  only. Unknown instructions, missing facts, imports from other modules
+  and indirect calls remain conservative. `stats.leafImports` counts
+  matched function imports, not the number of removed instructions.
 * The runtime loader supplies the target's global symbols and method
   facts. The compiler and runtime must agree on the package ABI. The
   worker does not receive the runtime memory, table or Go objects.
