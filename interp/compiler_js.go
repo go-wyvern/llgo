@@ -38,6 +38,19 @@ func (c *Context) compileJSModule(pkg *Package) ([]byte, error) {
 // Native modules must use the same type descriptors, root chain and calling
 // convention as their host. Consult the live instance on every compilation.
 func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
+	exports := js.Global().Get("__llgoDynamic")
+	if exports.Type() != js.TypeFunction || exports.Get("globals").Type() != js.TypeString {
+		return nil, errors.New("interp: browser JIT requires a matching llgo.dylink host")
+	}
+	// The worker may subscribe to completed frontend stages. The Go input
+	// has already passed LoadFile's main-package validation at this point.
+	progress := exports.Get("compileProgress")
+	mark := func(stage string) {
+		if progress.Type() == js.TypeFunction {
+			progress.Invoke(stage)
+		}
+	}
+	mark("go")
 	checked, err := c.CheckPackage("main", map[string][]byte{pkg.filename: pkg.source})
 	if err != nil {
 		return nil, err
@@ -46,10 +59,7 @@ func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	exports := js.Global().Get("__llgoDynamic")
-	if exports.Type() != js.TypeFunction || exports.Get("globals").Type() != js.TypeString {
-		return nil, errors.New("interp: browser JIT requires a matching llgo.dylink host")
-	}
+	mark("ssa")
 	globals := make(map[string]bool)
 	for _, name := range strings.Split(exports.Get("globals").String(), "\x00") {
 		globals[name] = true
@@ -72,5 +82,6 @@ func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
 		out.Prog.Dispose()
 		return nil, err
 	}
+	mark("ir")
 	return llivm.CompileModule(out)
 }

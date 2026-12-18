@@ -53,7 +53,7 @@ const page = {Go:class {}, Worker, URL, location, setTimeout, clearTimeout, DOME
 vm.runInNewContext(source, page);
 const compile = extra => page.Go.compileInWorker({...options, ...extra});
 function realm(name, publish) {
-  const worker = {name, Uint8Array, Error, setTimeout, fetch:async () => ({ok:true}),
+  const worker = {name, Uint8Array, Error, setTimeout, performance:{timeOrigin:1000, now:() => 23.5}, fetch:async () => ({ok:true}),
     WebAssembly:{instantiateStreaming:async () => ({
       instance:{exports:{memory:{buffer:new ArrayBuffer(memoryBytes)}}}
     })},
@@ -65,7 +65,7 @@ function realm(name, publish) {
           assert.equal(linker.globals, globals);
           assert.equal(linker.noRecover, noRecover);
           assert.deepEqual(arg, options.args[0]);
-          return publish(() => linker.publishModule(image.slice()));
+          return publish(() => linker.publishModule(image.slice()), linker.compileProgress);
         };
         return new Promise(() => {});
       }
@@ -122,13 +122,37 @@ const watchdog = setTimeout(() => { throw Error('unsettled compile'); }, 5000);
   assert.equal(workers.length, 9);
   for (const w of workers) assert.equal(w.stops, 1);
 
+  // An observer stays on the page. Only the subscription flag crosses the
+  // worker boundary, and progress must never settle the module promise.
+  await assert.rejects(compile({onProgress:true}), /onProgress/);
+  page.__llgoDynamic = Object.assign(host, {noRecover});
+  const seen = [];
+  const observed = compile({onProgress:(stage, at) => seen.push([stage, at])});
+  const client = workers.at(-1);
+  assert.equal(client.msg.progress, true);
+  const server = realm('llgo.compile', (emit, mark) => {
+    for (const stage of ['go', 'ssa', 'ir']) mark(stage);
+    emit();
+  });
+  server.postMessage = (data, transfer) => client.onmessage({data:structuredClone(data, {transfer})});
+  await server.onmessage({data:client.msg});
+  assert.deepEqual(structuredClone(await observed), {image,memoryBytes});
+  assert.deepEqual(seen, ['ready','go','ssa','ir'].map(stage => [stage,1023.5]));
+  assert.equal(client.stops, 1);
+
+  const broken = compile({onProgress() { throw Error('observer failed'); }});
+  const bad = workers.at(-1);
+  bad.onmessage({data:{type:type+'.progress',stage:'ready',at:10}});
+  await assert.rejects(broken, /observer failed/);
+  assert.equal(bad.stops, 1);
+
   async function build(publish) {
     const worker = realm('llgo.compile', publish);
     await worker.onmessage({data:first.msg});
     assert.equal(worker.onmessage, null);
     return worker.reply;
   }
-  assert.deepEqual(await build(emit => emit()), {type,image,memoryBytes});
+  assert.deepEqual(await build((emit, mark) => { assert.equal(mark, undefined); emit(); }), {type,image,memoryBytes});
   assert.deepEqual(await build(emit => { emit(); return new Error('late failure'); }),
                    {type,error:'late failure'});
   for (const publish of [() => {}, emit => { emit(); emit(); }]) {

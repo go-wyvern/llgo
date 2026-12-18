@@ -340,6 +340,9 @@ async function compile(files, signal) {
         entry: "build",
         args: [files],
         signal,
+        onProgress(stage, at) {
+            console.log(stage, at - performance.timeOrigin);
+        },
         timeoutMs: 120000
     });
     return image;
@@ -351,6 +354,15 @@ async function compile(files, signal) {
   arguments. Use a worker-compatible main that stays alive to serve
   callbacks. Keep the URLs and callback name under application control.
   Use ordinary cloneable inputs such as strings and `Uint8Array` values.
+* Optional `onProgress(stage, at)` receives worker milestones in order.
+  `ready` is immediately before the worker invokes the entry, `go` follows
+  Go source validation, `ssa` follows type checking and Go SSA construction,
+  and `ir` follows lowering to LLVM IR. `at` is the worker's
+  `performance.timeOrigin + performance.now()` in milliseconds. Subtract
+  the window's time origin to compare it with local `performance.now()`.
+  Use promise fulfillment for the final handoff, including code generation,
+  linking and worker teardown. Earlier loaders may omit progress entirely.
+  A synchronous exception from the observer rejects the build.
 * The runtime loader supplies the target's global symbols and method
   facts. The compiler and runtime must agree on the package ABI. The
   worker does not receive the runtime memory, table or Go objects.
