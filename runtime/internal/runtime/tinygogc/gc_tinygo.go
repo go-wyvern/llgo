@@ -550,6 +550,13 @@ func Realloc(ptr unsafe.Pointer, size uintptr) unsafe.Pointer {
 // retired Fiber and Asyncify stacks whose stale words would otherwise remain
 // conservative roots until an arbitrary later collection.
 func Free(ptr unsafe.Pointer) {
+	freeBlock(ptr, true)
+}
+
+// A non-LIFO C free in the compiler should not reset the allocation
+// cursor to an arbitrary hole in a long-lived LLVM object graph. The
+// normal next-fit search visits that hole when it wraps.
+func freeBlock(ptr unsafe.Pointer, rewind bool) {
 	if ptr == nil || ptr == unsafe.Pointer(&zeroSizedAlloc) {
 		return
 	}
@@ -580,7 +587,7 @@ func Free(ptr unsafe.Pointer) {
 	}
 	gcFrees++
 	gcFreedBlocks += uint64(end - head)
-	if head < nextAlloc {
+	if end == nextAlloc || (rewind && head < nextAlloc) {
 		nextAlloc = head
 	}
 	unlock(&gcMutex)

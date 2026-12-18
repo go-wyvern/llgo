@@ -26,10 +26,11 @@ archive="$out/liblli.a"
 objects=("$out/bridge.o" "$out/compat.o")
 case "${1:-}" in
     --with-compiler)
+        bash build-bindings.sh "$sdk" "$out"
         bash build-lld.sh "$sdk" "$out"
         bash build-asyncify.sh "$out"
         archive="$out/liblli-compiler.a"
-        objects+=("$out"/compiler/*.o "$out"/asyncify/*.o)
+        objects+=("$out"/bindings/*.o "$out"/compiler/*.o "$out"/asyncify/*.o)
         # wasm-ld only pulls reachable members from this single archive.
         archives=("$sdk"/package/out/lib/libLLVM*.a)
         ;;

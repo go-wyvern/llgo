@@ -14,9 +14,13 @@ echo "14cef65b9a2278d1c79d6fc47f1b06b6ba3c7bdb3ca6925884c70add9113eb6c  $src.tar
 tar -xzf "$src.tar.gz" -C "$out"
 
 # The default registry references every optimizer and command-line tool.
-# Asyncify at level zero only needs flatten and dead code elimination.
+# Keep the Asyncify prerequisites and a small local cleanup pipeline.
 sed '/^void PassRegistry::registerPasses() {/,/^}/c\
 void PassRegistry::registerPasses() {\
+  registerPass("duplicate-function-elimination", "duplicate-function-elimination", createDuplicateFunctionEliminationPass);\
+  registerPass("simplify-locals", "simplify-locals", createSimplifyLocalsPass);\
+  registerPass("vacuum", "vacuum", createVacuumPass);\
+  registerPass("reorder-locals", "reorder-locals", createReorderLocalsPass);\
   registerPass("asyncify", "asyncify", createAsyncifyPass);\
   registerPass("flatten", "flatten", createFlattenPass);\
   registerPass("dce", "dce", createDeadCodeEliminationPass);\
@@ -26,6 +30,7 @@ void PassRegistry::registerPasses() {\
 export src obj
 for file in "$obj"/register.cpp testdata/transform.cpp "$src"/src/asmjs/shared-constants.cpp \
     "$src"/src/passes/{Asyncify,Flatten,DeadCodeElimination,Print}.cpp \
+    "$src"/src/passes/{DuplicateFunctionElimination,SimplifyLocals,Vacuum,ReorderLocals}.cpp \
     "$src"/src/{wasm,ir,support}/*.cpp; do
     case "$file" in
         */suffix_tree*|*/command-line.cpp) continue ;;

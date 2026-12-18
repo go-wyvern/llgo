@@ -644,6 +644,19 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 	if conf.scriptWorkFile != "" {
 		environ = withEnv(environ, "GOWORK="+conf.scriptWorkFile, "GO111MODULE=on")
 	}
+	wasmCompiler := conf.Goos == "js" && conf.Goarch == "wasm" && slices.Contains(splitSourcePatchBuildTags(conf.Tags), "llgo.wasmcompiler")
+	if wasmCompiler {
+		tmp, err := os.MkdirTemp("", "llgo-wasmcompiler-*")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(tmp)
+		path, err := wasmCompilerWorkspace(commandEnv{dir: dir, environ: environ}, tmp)
+		if err != nil {
+			return nil, err
+		}
+		environ = withEnv(environ, "GOWORK="+path, "GO111MODULE=on")
+	}
 	if err := conf.loadPGOProfile(dir); err != nil {
 		return nil, err
 	}
@@ -769,7 +782,7 @@ func buildInvocation(inv Invocation, plan *initialBuildPlan) (result []Package, 
 	export.LDFLAGS = append(export.LDFLAGS, goJSLoaderLinkFlags(conf, &export)...)
 	// The optional in-process Binaryen reader uses native C++ exceptions.
 	// Pass the driver flag separately from the LLVM archive linker argument.
-	if conf.Goos == "js" && conf.Goarch == "wasm" && slices.Contains(splitSourcePatchBuildTags(conf.Tags), "llgo.wasmcompiler") {
+	if wasmCompiler {
 		export.LDFLAGS = append(export.LDFLAGS, "-fwasm-exceptions")
 	}
 	if jsModuleHost(conf) {

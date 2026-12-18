@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"go/types"
 	"runtime"
 	"strings"
 	"syscall/js"
@@ -57,6 +58,11 @@ func compileAndRun(c *interp.Context) {
 
 	// Exercise the public compiler separately from the post-ABI fixture.
 	jit := interp.NewContext(interp.JIT)
+	jit.Imports, err = interp.ReadImports(image(js.Global().Get("bundle")))
+	if err != nil {
+		panic(err)
+	}
+	checkFrontendImports(jit)
 	if code, err := jit.Compile("bad.go", []byte("package main; func main() { missing() }")); err == nil || code != nil {
 		panic("invalid source accepted")
 	}
@@ -65,25 +71,13 @@ func compileAndRun(c *interp.Context) {
 		panic(err)
 	}
 	if !bytes.HasPrefix(code, []byte("\x00asm")) || !bytes.Contains(code, []byte("dylink.0")) ||
-		!bytes.Contains(code, []byte("__llgo_script_v1")) || jit.Mode != interp.JIT {
-		panic("JIT did not produce a script module")
+		bytes.Contains(code, []byte("__llgo_script_v1")) || !bytes.Contains(code, []byte("main.main")) || jit.Mode != interp.JIT {
+		panic("JIT did not produce a native module")
 	}
 	println("jit compile ok")
 	if exit, err := c.Run(code); err != nil || exit != 0 {
 		panic("empty script failed")
 	}
-	const path = "github.com/xgo-dev/llgo/interp/testdata/lli/api"
-	pkg, err := jit.CheckPackage(path, map[string][]byte{"api.go": []byte(`package api
-type Counter struct{}
-func New(n int) *Counter
-func (c *Counter) Add(n int) int
-func Subscribe(fn func(int) int)
-func WaitNextFrame()
-func Send(n int) int`)})
-	if err != nil {
-		panic(err)
-	}
-	jit.Imports = interp.Imports{path: pkg.Types}
 	code, err = jit.Compile("game.go", []byte(program))
 	if err != nil {
 		panic(err)
@@ -99,11 +93,38 @@ func Send(n int) int`)})
 		if api.Send(1) != 41 || api.Send(1) != 42 || m.Code != 0 || m.Err() != nil {
 			panic("invalid suspended Wasm callback")
 		}
+		// Native callbacks are ordinary Go closures owned by the host.
+		api.Subscribe(nil)
 		m.Close()
 		m.Close()
-		if api.Send(1) != 0 {
-			panic("closed callback still active")
-		}
 	}
 	println("jit callbacks ok")
+}
+
+func checkFrontendImports(c *interp.Context) {
+	const path = "github.com/xgo-dev/llgo/interp/testdata/lli/api"
+	pkg, err := c.Import(path)
+	if err != nil {
+		panic(err)
+	}
+	host := c.Imports[path].Scope().Lookup("Counter").Type().(*types.Named)
+	count := host.NumMethods()
+	counter := pkg.Scope().Lookup("Counter").Type().(*types.Named)
+
+	// A frontend may add overloads with a synthetic, package-less
+	// interface method. These have no implementation in the host.
+	blank := types.NewFunc(0, nil, "_", types.NewSignatureType(nil, nil, nil, nil, nil, false))
+	marker := types.NewInterfaceType([]*types.Func{blank}, nil)
+	recv := types.NewVar(0, pkg, "recv", counter)
+	params := types.NewTuple(types.NewVar(0, pkg, "overload", marker))
+	sig := types.NewSignatureType(recv, nil, nil, params, nil, false)
+	counter.AddMethod(types.NewFunc(0, pkg, "Synthetic", sig))
+
+	again, err := c.Import(path)
+	if err != nil || again != pkg || counter.NumMethods() != count+1 {
+		panic("frontend lost its synthetic method or package identity")
+	}
+	if host.NumMethods() != count || c.Imports[path].Scope().Lookup("Counter").Type() != host {
+		panic("frontend changed the native host method set")
+	}
 }

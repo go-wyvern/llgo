@@ -6,71 +6,137 @@ import (
 	"go/types"
 )
 
-// handleTypes limits recursive decoding on WebAssembly stacks. Export named
-// dependencies in postorder, so most child declarations are complete before
-// their parents are read. The zip reader shares their identity across entries.
-func handleTypes(roots []*types.Package) *types.Package {
+// handleTypes limits recursive decoding on WebAssembly stacks. Decode
+// dependencies before their users, including dependencies of cyclic types.
+func handleTypes(roots []*types.Package, opaque bool) *types.Package {
 	seed := types.NewPackage("internal/llgo/wasmimports", "wasmimports")
-	visited := make(map[types.Type]bool)
-	var walk func(types.Type)
-	walk = func(t types.Type) {
-		if visited[t] {
-			return
-		}
-		visited[t] = true
+	var pending []*types.Named
+	deps := map[*types.Named][]*types.Named{}
+	var walk func(*types.Named, types.Type)
+	walk = func(owner *types.Named, t types.Type) {
 		switch v := t.(type) {
 		case *types.Alias:
-			walk(v.Rhs())
+			walk(owner, v.Rhs())
 		case *types.Pointer:
-			walk(v.Elem())
+			walk(owner, v.Elem())
 		case *types.Slice:
-			walk(v.Elem())
+			walk(owner, v.Elem())
 		case *types.Array:
-			walk(v.Elem())
+			walk(owner, v.Elem())
 		case *types.Chan:
-			walk(v.Elem())
+			walk(owner, v.Elem())
 		case *types.Map:
-			walk(v.Key())
-			walk(v.Elem())
+			walk(owner, v.Key())
+			walk(owner, v.Elem())
 		case *types.Tuple:
 			for i := 0; i < v.Len(); i++ {
-				walk(v.At(i).Type())
+				walk(owner, v.At(i).Type())
 			}
 		case *types.Signature:
-			walk(v.Params())
-			walk(v.Results())
+			walk(owner, v.Params())
+			walk(owner, v.Results())
 		case *types.Struct:
 			for i := 0; i < v.NumFields(); i++ {
-				walk(v.Field(i).Type())
+				walk(owner, v.Field(i).Type())
 			}
 		case *types.Interface:
 			for i := 0; i < v.NumEmbeddeds(); i++ {
-				walk(v.EmbeddedType(i))
+				walk(owner, v.EmbeddedType(i))
 			}
 			for i := 0; i < v.NumExplicitMethods(); i++ {
-				walk(v.ExplicitMethod(i).Type())
+				walk(owner, v.ExplicitMethod(i).Type())
 			}
 		case *types.Named:
-			if v.TypeArgs().Len() != 0 || v.TypeParams().Len() != 0 || v.Obj().Pkg() == nil {
+			if v.Obj().Pkg() == nil {
 				return
 			}
-			if s, ok := v.Underlying().(*types.Struct); ok {
+			if v.TypeArgs().Len() != 0 {
+				for i := 0; i < v.TypeArgs().Len(); i++ {
+					walk(owner, v.TypeArgs().At(i))
+				}
+				v = v.Origin()
+			}
+			if opaque && v.TypeParams().Len() != 0 {
+				return
+			}
+			if owner != nil && owner != v {
+				deps[owner] = append(deps[owner], v)
+			}
+			if _, ok := deps[v]; ok {
+				return
+			}
+			deps[v] = nil
+			if s, ok := v.Underlying().(*types.Struct); ok && opaque {
 				v.SetUnderlying(opaqueStruct(s))
 			}
-			walk(v.Underlying())
+			walk(v, v.Underlying())
 			for i := 0; i < v.NumMethods(); i++ {
-				walk(v.Method(i).Type())
+				walk(v, v.Method(i).Type())
 			}
-			name := fmt.Sprintf("T%08d", seed.Scope().Len())
-			seed.Scope().Insert(types.NewVar(token.NoPos, seed, name, types.NewPointer(v)))
+			pending = append(pending, v)
 		}
 	}
 	for _, pkg := range roots {
 		for _, name := range pkg.Scope().Names() {
 			obj := pkg.Scope().Lookup(name)
 			if obj.Exported() {
-				walk(obj.Type())
+				walk(nil, obj.Type())
 			}
+		}
+	}
+	emit := func(v *types.Named) {
+		name := fmt.Sprintf("T%08d", seed.Scope().Len())
+		seed.Scope().Insert(types.NewVar(token.NoPos, seed, name, v))
+		delete(deps, v)
+	}
+	for len(pending) > 0 {
+		n := len(pending)
+		next := pending[:0]
+		for _, v := range pending {
+			ready := true
+			for _, dep := range deps[v] {
+				if _, ok := deps[dep]; ok {
+					ready = false
+					break
+				}
+			}
+			if ready {
+				emit(v)
+			} else {
+				next = append(next, v)
+			}
+		}
+		pending = next
+		// A cycle prevents further topological progress. Start with the
+		// smallest remaining dependency graph, preferring shallower walks.
+		// Emitting one member breaks the cycle for the next iteration.
+		if len(pending) == n {
+			chosen := 0
+			best, smallest := n+1, n+1
+			for j, v := range pending {
+				seen := map[*types.Named]bool{}
+				height := 0
+				var reach func(*types.Named, int)
+				reach = func(x *types.Named, level int) {
+					if seen[x] {
+						return
+					}
+					seen[x] = true
+					height = max(height, level)
+					for _, w := range deps[x] {
+						if _, ok := deps[w]; ok {
+							reach(w, level+1)
+						}
+					}
+				}
+				reach(v, 1)
+				if len(seen) < smallest || len(seen) == smallest && height < best {
+					chosen = j
+					smallest, best = len(seen), height
+				}
+			}
+			emit(pending[chosen])
+			pending = append(pending[:chosen], pending[chosen+1:]...)
 		}
 	}
 	seed.MarkComplete()

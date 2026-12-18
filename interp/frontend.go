@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/xgo-dev/llgo/internal/wasmmeta"
 	"github.com/xgo-dev/llgo/interp/internal/llitext"
 	"golang.org/x/mod/module"
 	"golang.org/x/tools/go/gcexportdata"
@@ -30,7 +31,7 @@ func (m Imports) Import(path string) (*types.Package, error) {
 		return types.Unsafe, nil
 	}
 	p := m[path]
-	if p == nil || p.Path() != path || !p.Complete() || p.Name() == "main" {
+	if path == wasmmeta.RuntimePath || p == nil || p.Path() != path || !p.Complete() || p.Name() == "main" {
 		return nil, fmt.Errorf("interp: package %q is not available for import", path)
 	}
 	return p, nil
@@ -44,6 +45,44 @@ func ReadImports(data []byte) (Imports, error) {
 	if err != nil {
 		return nil, fmt.Errorf("interp: read Go imports: %w", err)
 	}
+	roots, err := decodeImports(z)
+	if err != nil {
+		return nil, err
+	}
+	// External language frontends can add synthetic methods to named types.
+	// Their method sets must never change the host ABI used by CheckPackage.
+	if rt := roots[wasmmeta.RuntimePath]; rt != nil {
+		external, err := decodeImports(z)
+		if err != nil {
+			return nil, err
+		}
+		for path, p := range external {
+			if path != wasmmeta.RuntimePath {
+				rt.Scope().Insert(types.NewPkgName(token.NoPos, rt, frontendKey+path, p))
+			}
+		}
+	}
+	return roots, nil
+}
+
+// The runtime is private to the compiler. Keep the copies on its scope so
+// the public map contains only one entry for each package.
+const frontendKey = "\x00frontend/"
+
+func (m Imports) frontendImport(path string) (*types.Package, error) {
+	p, err := m.Import(path)
+	if err != nil {
+		return nil, err
+	}
+	if rt := m[wasmmeta.RuntimePath]; rt != nil {
+		if copy, ok := rt.Scope().Lookup(frontendKey + path).(*types.PkgName); ok {
+			return copy.Imported(), nil
+		}
+	}
+	return p, nil
+}
+
+func decodeImports(z *zip.Reader) (Imports, error) {
 	if len(z.File) == 0 {
 		return nil, fmt.Errorf("interp: empty Go imports archive")
 	}
@@ -67,6 +106,12 @@ func ReadImports(data []byte) (Imports, error) {
 			return nil, fmt.Errorf("interp: read Go import %q: %w", path, err)
 		}
 		roots[path] = pkg
+		if path == wasmmeta.RuntimePath {
+			if err := restoreRuntime(pkg); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if _, err = roots.Import(path); err != nil {
 			return nil, err
 		}
@@ -186,4 +231,34 @@ func (c *Context) CompileLLI(files map[string][]byte) ([]byte, error) {
 		return nil, err
 	}
 	return llitext.Compile(pkg)
+}
+
+// Reattach unexported runtime helpers for LLGo. The runtime entry is
+// available to the compiler but Imports.Import never exposes it to scripts.
+func restoreRuntime(rt *types.Package) error {
+	scope := rt.Scope()
+	for _, name := range scope.Names() {
+		obj := scope.Lookup(name)
+		var decoded types.Object
+		if key, ok := strings.CutPrefix(name, wasmmeta.TypePrefix); ok {
+			p, ok := obj.Type().(*types.Pointer)
+			if !ok || key == "" {
+				return fmt.Errorf("interp: invalid runtime type metadata %s", name)
+			}
+			decoded = types.NewTypeName(token.NoPos, rt, key, p.Elem())
+		} else if key, ok := strings.CutPrefix(name, wasmmeta.FuncPrefix); ok {
+			sig, ok := obj.Type().(*types.Signature)
+			if !ok || key == "" {
+				return fmt.Errorf("interp: invalid runtime function metadata %s", name)
+			}
+			decoded = types.NewFunc(token.NoPos, rt, key, sig)
+		} else {
+			continue
+		}
+		// Named types reachable from exported fields may already be present.
+		if scope.Lookup(decoded.Name()) == nil {
+			scope.Insert(decoded)
+		}
+	}
+	return nil
 }

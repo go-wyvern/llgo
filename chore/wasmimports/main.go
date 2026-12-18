@@ -30,6 +30,7 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
+var native = flag.Bool("native", false, "include native layouts and LLGo compiler runtime declarations")
 var handles = flag.Bool("handles", false, "preload named types and omit private struct state for opaque host handles")
 
 func main() {
@@ -37,7 +38,7 @@ func main() {
 	dir := flag.String("dir", "", "working directory for Go package resolution")
 	tags := flag.String("tags", "", "comma-separated Go build tags")
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "Usage: %s -o file [-dir dir] [-tags tags] package...\n", flag.CommandLine.Name())
+		fmt.Fprintf(flag.CommandLine.Output(), "Usage: %s -o file [-dir dir] [-tags tags] [-handles] [-native] package...\n", flag.CommandLine.Name())
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -59,6 +60,12 @@ func run(output, dir, tags string, patterns []string) error {
 	}
 	if tags != "" {
 		cfg.BuildFlags = []string{"-tags=" + tags}
+	}
+	full := nativeLayout()
+	if full {
+		if err := nativeOverlay(cfg); err != nil {
+			return err
+		}
 	}
 	// Load all roots together so shared dependencies have one type identity.
 	pkgs, err := packages.Load(cfg, patterns...)
@@ -88,8 +95,18 @@ func run(output, dir, tags string, patterns []string) error {
 		return fmt.Errorf("no packages to export")
 	}
 	sort.Slice(roots, func(i, j int) bool { return roots[i].Path() < roots[j].Path() })
-	if *handles {
-		prelude := handleTypes(roots)
+	if full {
+		rt, err := runtimePackage(*cfg, tags)
+		if err != nil {
+			return err
+		}
+		if seen[rt.Path()] {
+			return fmt.Errorf("reserved runtime package %q", rt.Path())
+		}
+		roots = append(roots, rt)
+	}
+	if *handles || full {
+		prelude := handleTypes(roots, !full)
 		if seen[prelude.Path()] {
 			return fmt.Errorf("reserved type metadata package %q", prelude.Path())
 		}

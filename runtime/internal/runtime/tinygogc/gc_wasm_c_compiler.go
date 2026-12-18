@@ -18,7 +18,9 @@ type cAllocation struct {
 	size uintptr
 }
 
-var cRoots [4096]*cAllocation
+// A full native package can hold hundreds of thousands of LLVM objects.
+// Keep the exact-pointer lookup short during optimization and destruction.
+var cRoots [65536]*cAllocation
 
 func cBucket(ptr unsafe.Pointer) **cAllocation {
 	p := uintptr(ptr)
@@ -72,7 +74,7 @@ func wasmCFree(ptr unsafe.Pointer) {
 	link := findCAllocation(ptr)
 	if h := *link; h != nil {
 		*link = h.next
-		Free(unsafe.Pointer(h))
+		freeBlock(unsafe.Pointer(h), false)
 	}
 }
 

@@ -2,20 +2,46 @@
 
 package interp
 
-import "github.com/xgo-dev/llgo/interp/internal/llivm"
+import (
+	"errors"
+	"strings"
+	"syscall/js"
+	"unsafe"
 
-// Browser JIT shares the interpreter frontend. Keep both LLVM IR and the
-// relocatable object private to Compile. Only the final Wasm leaves the host.
+	"github.com/xgo-dev/llgo/interp/internal/jsnative"
+	"github.com/xgo-dev/llgo/interp/internal/llivm"
+	llssa "github.com/xgo-dev/llgo/ssa"
+)
+
+// Native modules must use the same type descriptors, root chain and calling
+// convention as their host. Consult the live instance on every compilation.
 func (c *Context) compileJSModule(pkg *Package) ([]byte, error) {
-	ir, err := c.CompileLLI(map[string][]byte{pkg.filename: pkg.source})
+	checked, err := c.CheckPackage("main", map[string][]byte{pkg.filename: pkg.source})
 	if err != nil {
 		return nil, err
+	}
+	input, err := checked.BuildSSA()
+	if err != nil {
+		return nil, err
+	}
+	exports := js.Global().Get("__llgoDynamic")
+	if exports.Type() != js.TypeFunction || exports.Get("globals").Type() != js.TypeString {
+		return nil, errors.New("interp: browser JIT requires a matching llgo.dylink host")
+	}
+	globals := make(map[string]bool)
+	for _, name := range strings.Split(exports.Get("globals").String(), "\x00") {
+		globals[name] = true
 	}
 	if err := c.runContext().Err(); err != nil {
 		return nil, err
 	}
-	// A script uses the interpreter word ABI, including an i64 main that
-	// calls init itself. Native LLGo dylink modules have void init and main.
-	ir = append(ir, "\ndefine void @__llgo_script_v1() { ret void }\n"...)
-	return llivm.CompileWasm(ir)
+	out, err := jsnative.Lower(input, checked.Syntax, c.Imports[llssa.PkgRuntime], globals)
+	if err != nil {
+		return nil, err
+	}
+	defer out.Prog.Dispose()
+	if err := c.runContext().Err(); err != nil {
+		return nil, err
+	}
+	return llivm.CompileModule(unsafe.Pointer(out.Module().C))
 }

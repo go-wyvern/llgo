@@ -36,13 +36,14 @@ switching only `Mode` lets the same caller produce either kind of program.
 
 With an empty target on the desktop, Auto and JIT build a native LLGo
 JIT image. Auto with `TargetJSWasm` preserves the standalone browser
-image. A browser host built with `llgo.lli,llgo.wasmcompiler` and the
+image. A browser host built with `llgo.lli,llgo.dylink,llgo.wasmcompiler` and the
 [static compiler archive](../../benchmark/wasm/lli/README.md#52--static-webassembly-backend-and-lld)
-can also select `interp.JIT`. The Go frontend checks the same source subset
-and uses the same `Context.Imports` as the interpreter. `Compile` lowers it
-to LLVM IR, then calls the linked WebAssembly backend and LLD in memory.
-Without that compiler, browser JIT requests return `interp.ErrUnsupported`.
-The script uses the word ABI identified by `__llgo_script_v1`.
+can also select `interp.JIT`. The interpreter and browser compiler use
+`Context.Imports` for type checking. Browser JIT uses LLGo's Go SSA and
+LLVM lowering to build a native dynamic package, with the same Go calling
+convention as `TargetJSModule` on the desktop. The Wasm backend and LLD
+run in memory. Without the static compiler, browser JIT requests return
+`interp.ErrUnsupported`.
 
 `Run` uses only the bytes to choose a backend. It accepts trusted
 interpreter text and bitcode, dynamic Wasm, standalone browser images
@@ -229,14 +230,14 @@ compiles LLGo-generated LLVM IR and links a dynamic Wasm module inside a
 worker. Its optional LLGo host verifies the resulting bytes with `RunIR`.
 The benchmark compares Clang and a reusable libLLVM reactor, including cold
 and warm timings, transfer size and memory. It covers a non-suspending
-fixture. For later browser compilation from Go source, see section 5.4.
+fixture. For browser compilation from Go source, see below.
 
-## 5.4 · Browser script modules
+## Browser script modules
 
 A host built with `llgo.lli,llgo.dylink,llgo.wasmcompiler` embeds the LLVM
 WebAssembly backend, the Wasm port of LLD and the Asyncify pass. See the
 [build and replay tests](../../benchmark/wasm/lli/README.md). The host can
-compile the supported Go script subset using its registered package types.
+compile a single Go source file using the exported host package types.
 For trusted scripts, the public calls are
 
 ```go
@@ -258,13 +259,28 @@ state. The browser's Wasm engine compiles the loaded module. There is no
 separate compiler instance. Store artifacts with the corresponding host
 and rebuild them when the host's ABI or registrations change.
 
-A `__llgo_script_v1` export distinguishes the script ABI from full LLGo
-packages. Its `main.main` performs initialization and returns an i64 word.
-Functions for closures accept four captures and two arguments, each one
-word. Imports `llgo_string`, `llgo_invoke` and `llgo_closure` use the same
-dispatcher as the interpreter. Both engines reserve a single active
-script session per worker. The loader resolves callbacks through the
-shared function table so a host call can suspend and resume in Wasm.
+### Native browser compilation (5.8)
+
+Use `chore/wasmimports -native` on the build machine to generate matching
+type metadata. Load the archive with `interp.ReadImports`. Keep each host
+package reachable in the main Wasm link, for example via blank imports.
+A compiler host uses the `llvm-wasm` Go bindings beside its archive. The
+build selects them using a private Go workspace. The binding generator
+uses headers from the matching LLVM WASI SDK.
+
+Both compilers use `cl`, `ssa`, large aggregate and C ABI lowering, and
+`internal/jsmodule.Prepare`. The browser passes the module directly to
+LLVM. The desktop uses an intermediate IR file and driver tools. The
+generated modules share the native package ABI but optimizer versions
+and options can differ. Each exports `main.init` and `main.main`, imports
+the host's GC root chain and calls host symbols directly. A language
+frontend that extends Go types through `Context.Import` gets a separate
+type graph so its synthetic methods cannot affect the native ABI.
+
+Older modules with a `__llgo_script_v1` export still use the interpreter's
+word dispatcher and callback table. New JIT output does not require that
+dispatcher. Native closures retain ordinary Go references. Unsubscribe
+them from the host before releasing a module's function table slots.
 
 `Run` closes the script when main returns. If a script installs callbacks
 that must outlive main, keep the handle from `StartModule` (Wasm) or

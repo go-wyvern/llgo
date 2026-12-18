@@ -1,0 +1,80 @@
+// Code generated from github.com/xgo-dev/llvm by build-bindings.py. DO NOT EDIT.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//go:build js && wasm && go1.20
+
+package llvm
+
+import (
+	"debug/dwarf"
+	"errors"
+	"os"
+	"runtime"
+	"unsafe"
+)
+
+type run_build_sh int
+
+//llgo:cdecl
+type wasmCharPtr struct{ p *_Ctype_char }
+
+//go:linkname wasmMalloc C.malloc
+func wasmMalloc(n uint32) unsafe.Pointer
+
+func _Cfunc_CString(s string) *_Ctype_char {
+	p := wasmMalloc(uint32(len(s) + 1))
+	buf := unsafe.Slice((*byte)(p), len(s)+1)
+	copy(buf, s)
+	buf[len(s)] = 0
+	return (*_Ctype_char)(p)
+}
+
+func _Cfunc_GoString(p *_Ctype_char) string {
+	if p == nil {
+		return ""
+	}
+	var n int
+	for *(*byte)(unsafe.Add(unsafe.Pointer(p), n)) != 0 {
+		n++
+	}
+	return string(unsafe.Slice((*byte)(unsafe.Pointer(p)), n))
+}
+
+func _Cfunc_GoStringN(p *_Ctype_char, n _Ctype_int) string {
+	if n <= 0 {
+		return ""
+	}
+	return string(unsafe.Slice((*byte)(unsafe.Pointer(p)), int(n)))
+}
+
+func _Cfunc_GoBytes(p unsafe.Pointer, n _Ctype_int) []byte {
+	return append([]byte(nil), unsafe.Slice((*byte)(p), int(n))...)
+}
+
+func _Cfunc_LLVMInitializeNativeTarget() _Ctype_LLVMBool {
+	_Cfunc_LLVMInitializeAllTargetInfos()
+	_Cfunc_LLVMInitializeAllTargets()
+	_Cfunc_LLVMInitializeAllTargetMCs()
+	return 0
+}
+
+func _Cfunc_LLVMInitializeNativeAsmPrinter() _Ctype_LLVMBool {
+	_Cfunc_LLVMInitializeAllAsmPrinters()
+	return 0
+}
+
+const UncondBr = Br
+const CondBr Opcode = 0xff
+
+func (v Value) IsACondBrInst() Value {
+	if !v.IsABranchInst().IsNil() && v.SuccessorsCount() == 2 {
+		return v
+	}
+	return Value{}
+}
+
+func (v Value) IsAUncondBrInst() Value {
+	if !v.IsABranchInst().IsNil() && v.SuccessorsCount() == 1 {
+		return v
+	}
+	return Value{}
+}

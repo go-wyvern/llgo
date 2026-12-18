@@ -18,7 +18,7 @@ import (
 // local replacements also cover versions required by the caller's modules.
 func jitWorkspace(dir, temp string, packages map[string]map[string][]byte) (string, error) {
 	workPath := filepath.Join(temp, "go.work")
-	work, err := jitBaseWorkspace(dir, workPath, packages)
+	work, err := jitBaseWorkspace(commandEnv{dir: dir}, workPath, packages)
 	if err != nil {
 		return "", err
 	}
@@ -67,10 +67,10 @@ func jitWorkspace(dir, temp string, packages map[string]map[string][]byte) (stri
 
 // Rebase relative paths before moving the workspace. A registered package
 // takes precedence over an existing workspace module or replacement.
-func jitBaseWorkspace(dir, dst string, packages map[string]map[string][]byte) (*modfile.WorkFile, error) {
+func jitBaseWorkspace(envCmd commandEnv, dst string, packages map[string]map[string][]byte) (*modfile.WorkFile, error) {
 	var env struct{ GOMOD, GOWORK, GOVERSION string }
 	cmd := exec.Command("go", "env", "-json", "GOMOD", "GOWORK", "GOVERSION")
-	cmd.Dir = dir
+	envCmd.configure(cmd)
 	data, err := cmd.Output()
 	if err != nil {
 		return nil, sourceGoConfigError("resolve Go workspace", err)
@@ -131,4 +131,27 @@ func jitBaseWorkspace(dir, dst string, packages map[string]map[string][]byte) (*
 	}
 	work.Cleanup()
 	return work, nil
+}
+
+// A compiler host needs the wasm32 C API for the LLVM archive it embeds.
+// Use a private workspace so neither go.mod nor the module cache is edited.
+func wasmCompilerWorkspace(commands commandEnv, tmp string) (string, error) {
+	const llvm = "github.com/xgo-dev/llvm"
+	archive := commands.lookup("LLGO_LLI_ARCHIVE")
+	if archive == "" {
+		return "", fmt.Errorf("llgo.wasmcompiler requires LLGO_LLI_ARCHIVE")
+	}
+	bindings := filepath.Join(filepath.Dir(resolvePath(commands.dir, archive)), "llvm-wasm")
+	if _, err := os.Stat(filepath.Join(bindings, "go.mod")); err != nil {
+		return "", fmt.Errorf("missing LLVM Wasm bindings (rebuild using build-host.sh --with-compiler): %w", err)
+	}
+	path := filepath.Join(tmp, "go.work")
+	work, err := jitBaseWorkspace(commands, path, map[string]map[string][]byte{llvm: nil})
+	if err != nil {
+		return "", err
+	}
+	if err = work.AddReplace(llvm, "", bindings, ""); err != nil {
+		return "", err
+	}
+	return path, os.WriteFile(path, modfile.Format(work.Syntax), 0600)
 }

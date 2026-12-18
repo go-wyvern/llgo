@@ -1,8 +1,16 @@
 // LLVM and LLD are compiled against the same WASI libc++ headers. Only a C
 // interface crosses into the LLGo host.
+#include "llvm-c/Analysis.h"
+#include "llvm-c/Core.h"
+#include "llvm-c/Error.h"
+#include "llvm-c/Support.h"
+#include "llvm-c/Target.h"
+#include "llvm-c/TargetMachine.h"
+#include "llvm-c/Transforms/PassBuilder.h"
 #include "lld/Common/CommonLinkerContext.h"
 #include "lld/Common/Driver.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileOutputBuffer.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -39,36 +47,109 @@ size_t llgo_codegen_size();
 // One synchronous link at a time. The backend owns this buffer until the
 // next compile. LLD borrows it for the lifetime of CommonLinkerContext.
 static const char *object;
+static size_t objectSize;
 
 const char *llgo_lld_input(size_t *size) {
-    *size = llgo_codegen_size();
+    *size = objectSize;
     return object;
+}
+
+static const char *linkObject(const char *input, size_t len, bool native, size_t *size) {
+    static llvm::SmallString<0> diagnostics;
+    object = input;
+    objectSize = len;
+    output.clear();
+    diagnostics.clear();
+    // Native LLGo imports the shared GC chain and other external data.
+    // Script-ABI modules also publish callbacks for lookup by name.
+    const char *args[] = {
+        "wasm-ld", "--experimental-pic", "-shared", "--no-entry",
+        native ? "--allow-undefined" : "--import-undefined",
+        "--export=main.init", "--export=main.main",
+        "--gc-sections", "--threads=1", "--error-limit=0",
+        "script.o", "-o", "-", "--export-dynamic"
+    };
+    llvm::raw_svector_ostream err(diagnostics);
+    auto argv = llvm::ArrayRef(args).drop_back(native ? 1 : 0);
+    bool ok = lld::wasm::link(argv, llvm::nulls(), err, false, false);
+    lld::CommonLinkerContext::destroy();
+    object = nullptr;
+    objectSize = 0;
+    if (!ok || output.empty())
+        return diagnostics.empty() ? "LLD produced no output" : diagnostics.c_str();
+    *size = output.size();
+    return output.data();
 }
 
 // Return borrowed bytes and a nonzero size on success, or a diagnostic
 // and size zero on failure. The caller copies before the next invocation.
 const char *llgo_compile_wasm(const char *ir, size_t len, size_t *size) {
-    static llvm::SmallString<0> diagnostics;
     *size = 0;
-    output.clear();
-    diagnostics.clear();
-    object = llgo_codegen(ir, len);
-    if (!object)
+    const char *input = llgo_codegen(ir, len);
+    if (!input)
         return llgo_codegen_error();
+    return linkObject(input, llgo_codegen_size(), false, size);
+}
 
-    const char *args[] = {
-        "wasm-ld", "--experimental-pic", "-shared", "--no-entry",
-        "--import-undefined", "--export=main.init", "--export=main.main",
-        "--export-dynamic", "--gc-sections", "--threads=1", "--error-limit=0",
-        "script.o", "-o", "-"
+// The caller retains ownership of the module. Optimize it in place, then
+// pass the resulting PIC object to LLD without writing a temporary file.
+const char *llgo_compile_native(LLVMModuleRef mod, size_t *size) {
+    static std::string diagnostic;
+    static LLVMTargetRef target;
+    const char *triple = "wasm32-unknown-emscripten";
+    char *msg = nullptr;
+    *size = 0;
+    if (!mod)
+        return "missing native LLGo module";
+    auto failure = [&]() {
+        diagnostic = msg ? msg : "WebAssembly code generation failed";
+        LLVMDisposeMessage(msg);
+        return diagnostic.c_str();
     };
-    llvm::raw_svector_ostream err(diagnostics);
-    bool ok = lld::wasm::link(args, llvm::nulls(), err, false, false);
-    lld::CommonLinkerContext::destroy();
-    object = nullptr;
-    if (!ok || output.empty())
-        return diagnostics.empty() ? "LLD produced no output" : diagnostics.c_str();
-    *size = output.size();
-    return output.data();
+    if (!target) {
+        LLVMInitializeWebAssemblyTargetInfo();
+        LLVMInitializeWebAssemblyTarget();
+        LLVMInitializeWebAssemblyTargetMC();
+        LLVMInitializeWebAssemblyAsmPrinter();
+        if (LLVMGetTargetFromTriple(triple, &target, &msg))
+            return failure();
+    }
+    LLVMSetTarget(mod, triple);
+    if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &msg))
+        return failure();
+    LLVMDisposeMessage(msg);
+    msg = nullptr;
+
+    // LLD resets LLVM command-line options on every link. Reapply native
+    // exception handling for each module, including after a failed compile.
+    llvm::cl::ResetAllOptionOccurrences();
+    const char *args[] = {"llgo", "-wasm-enable-sjlj", "-wasm-enable-eh"};
+    LLVMParseCommandLineOptions(3, args, "");
+    const char *features = "+mutable-globals,+exception-handling,+multivalue,+reference-types";
+    auto machine = LLVMCreateTargetMachine(target, triple, "generic", features,
+        LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelDefault);
+    if (!machine)
+        return "cannot create WebAssembly target machine";
+    auto opts = LLVMCreatePassBuilderOptions();
+    auto error = LLVMRunPasses(mod, "globaldce,default<O2>", machine, opts);
+    LLVMDisposePassBuilderOptions(opts);
+    if (error) {
+        char *text = LLVMGetErrorMessage(error);
+        diagnostic = text;
+        LLVMDisposeErrorMessage(text);
+        LLVMDisposeTargetMachine(machine);
+        return diagnostic.c_str();
+    }
+    LLVMMemoryBufferRef obj = nullptr;
+    bool failed = LLVMTargetMachineEmitToMemoryBuffer(machine, mod, LLVMObjectFile, &msg, &obj);
+    LLVMDisposeTargetMachine(machine);
+    if (failed) {
+        if (obj)
+            LLVMDisposeMemoryBuffer(obj);
+        return failure();
+    }
+    const char *result = linkObject(LLVMGetBufferStart(obj), LLVMGetBufferSize(obj), true, size);
+    LLVMDisposeMemoryBuffer(obj);
+    return result;
 }
 }

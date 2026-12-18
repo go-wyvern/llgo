@@ -365,8 +365,8 @@ test of the backend with already lowered LLGo IR.
 ## 5.3 · Compile scripts in the host
 
 Set `ctx.Mode = interp.JIT` and populate `ctx.Imports` from the host
-metadata. `ctx.Compile("main.go", src)` checks Go source, lowers it to
-the script IR, and invokes the static compiler. The returned bytes are
+metadata. `ctx.Compile("main.go", src)` checks Go source and invokes the
+static compiler. See 5.8 for the native package ABI and required metadata. The returned bytes are
 owned by the caller. Save them before changing the source. A browser
 build without `llgo.wasmcompiler` returns `interp.ErrUnsupported` for this
 mode. `interp.Interpreter` continues to emit LLVM IR.
@@ -488,3 +488,100 @@ sliding one-second windows. Its p95 update interval was 26.84 ms.
 Both materials appeared in this sample. It processed more live input than
 the slow script module, so these runs do not represent identical particle
 counts or a controlled speed ratio. Neither path sustained 60 FPS.
+
+## 5.8 · Native package generation in the browser
+
+The browser JIT now uses the same Go package compiler as desktop
+`TargetJSModule`. The in-memory path runs Go SSA, LLGo lowering, the
+aggregate and C ABI passes and `jsmodule.Prepare`. It then passes the
+module handle to the statically linked LLVM WebAssembly backend, LLD
+and Binaryen. There is no IR text round trip. Both paths use the same
+module interface. Desktop driver flags, LLVM versions and final Binaryen
+passes can differ, so compare imports and behavior across compilers.
+
+1. Rebuild the 5.2 archive with `bash build-host.sh --with-compiler`.
+   Keep `build/llvm-wasm` beside `build/liblli-compiler.a`. The build uses
+   Python 3, the Go bindings pinned in `go.mod` and the LLVM 20 WASI SDK.
+   It uses cgo only to extract declarations. The generated Go bindings
+   call the compiled C API directly, including four-byte C handle arrays
+   on the eight-byte Go pointer layout.
+2. Generate the matching package archive with
+   `go run github.com/xgo-dev/llgo/chore/wasmimports -native -o imports.zip package...`.
+   Existing hosts using `-handles` with the compiler archive and bindings
+   select full layouts automatically. The metadata includes private LLGo
+   runtime types for lowering. The source importer cannot import that
+   package. Frontends using `Context.Import` can safely add synthetic
+   methods to their own copy of the type graph.
+3. Link the host with `llgo.lli,llgo.wasmcompiler,llgo.dylink`. The
+   build uses a private workspace for the Wasm bindings. Keep all native
+   host symbols used by the script reachable. Keep interpreter registrations
+   when the host also accepts interpreted IR.
+4. Load the metadata with `interp.ReadImports`, assign `ctx.Imports` and
+   call `ctx.Compile` in `interp.JIT` mode. Reuse the returned `game.wasm`
+   directly in `Run` or `StartModule` on an ABI-compatible host. Unsubscribe
+   retained native callbacks before closing the module.
+5. From the repository root, run the mixed compiler and replay regression.
+
+```sh
+LLGO_LLI_COMPILER_ARCHIVE="$PWD/benchmark/wasm/lli/build/liblli-compiler.a" \
+  go test -count=1 -timeout=20m ./interp -run '^TestStaticWasmCompiler$'
+```
+
+The regression also checks compilation after LLD resets LLVM's command
+line options, including an exception path in a later module. The older
+`__llgo_script_v1` format still has a separate loader and the interpreter
+continues to compile to IR. Only run trusted code and matching archives.
+
+### Project 30746682 in Chrome
+
+Used the external host from 5.7, unchanged at `e5c727cb15be`, in a
+temporary workspace with this LLGo checkout. Ran its base build script
+with the default `-O1` setting. The host is 114,295,465 bytes and its
+matching loader is 1,746,755 bytes. The project ZIP contains 29,087
+bytes of original script source and uses a 90 FPS cap.
+
+Chrome 157 on Apple M5 compiled all four scripts in `ispx.wasm`.
+Captured the result at the browser loader and verified the 3,378,543
+bytes against a fresh host loading a ZIP with the scripts removed.
+All four runs used SHA-256
+`190f02b4cb12c91d525d94bc65d2c6163ace4f30dd1260e75fe424ac9d6e2822`.
+The game imported the host memory and table and used 1,329 imports.
+It exposed both native main entries and no script marker or
+`llgo_invoke` import. The graphics engine still loads separately.
+
+Each fresh page was visible and focused during measurement. The blank
+page ran at 60 Hz. As in 5.7, count the key query made once per script
+update and verify sand and water pixels outside the palette. Alternate
+live input for 30 seconds. Preparation includes the engine file update
+and `ispx_build`, excluding host initialization and `ispx_start`.
+
+| Input | Preparation (ms) | Script updates/s | Peak 1 s | Lowest sliding 1 s | p95 (ms) | Longest (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Source 1 | 41,674.90 | 23.83 | 32 | 16 | 56.88 | 60.78 |
+| Release 1 | 35.19 | 39.92 | 51 | 30 | 31.06 | 244.33 |
+| Source 2 | 38,282.70 | 17.70 | 24 | 14 | 70.11 | 74.34 |
+| Release 2 | 36.51 | 30.08 | 51 | 16 | 125.71 | 225.90 |
+
+Across two mixed samples per input, source runs completed 1,247 updates
+in 60.071 seconds (20.76/s). Saved runs completed 2,101 in 60.025 seconds
+(35.00/s). The script, engine and pen counters tracked one another.
+The initial `ispx_build` call alone took 41.67 and 38.28 seconds from
+source, and 32.01 and 33.56 ms with the saved game. These numbers include
+the frontend work done inside that call. The browser can block until it
+returns. Peak observed host linear memory capacity was 1,924 MiB after
+compiling and 1,043 MiB after playing the saved game. This measures
+capacity. Live heap size was not instrumented.
+
+The 60 FPS target remains unmet. Release replay skips compilation but
+still had frame gaps exceeding 200 ms. Read these as functional samples.
+Input timing, particle counts, VM warmup and memory pressure vary between
+runs. The tests do not attribute the difference to a particular phase of
+GC or code generation.
+
+During debugging, unoptimized host code could exceed the browser's
+stack while reading deeply recursive metadata. The generator now emits
+dependencies before users and breaks cycles starting with smaller graphs.
+Very small Wasm stacks can still overflow. CPU sampling also found repeated
+allocator scans after C++ frees. Compiler C allocations now rewind the
+cursor only for the most recent run of blocks. Free holes are reusable at
+the next wrap. Other allocation modes keep their previous policy.

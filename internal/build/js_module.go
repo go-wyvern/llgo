@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
+	"github.com/xgo-dev/llgo/internal/jsmodule"
 	"github.com/xgo-dev/llgo/internal/optlevel"
 	"github.com/xgo-dev/llgo/internal/wasmdebug"
 	"github.com/xgo-dev/llvm"
@@ -108,47 +109,11 @@ func emitJSModuleIR(inv Invocation, path string, globals map[string]bool) error 
 	}
 	pkg := pkgs[0].LPkg
 	defer pkg.Prog.Dispose()
+	if err := jsmodule.Prepare(pkg, globals); err != nil {
+		return err
+	}
 	mod := pkg.Module()
-	mod.SetTarget(pkg.Prog.Target().Spec().Triple)
-	mod.SetDataLayout(pkg.Prog.DataLayout())
-	setWasmEHFeatures(mod, false)
-	for _, name := range []string{"main.init", "main.main"} {
-		if fn := mod.NamedFunction(name); fn.IsNil() || fn.BasicBlocksCount() == 0 {
-			return fmt.Errorf("llgo: script is missing %s", name)
-		}
-	}
-	// Normally the static linker coalesces these linkonce definitions.
-	// Import both from the host so GC sees frames in either module.
-	for _, name := range []string{"llvm_gc_root_chain", "llvm_gc_root_sjlj_replaying"} {
-		if g := mod.NamedGlobal(name); !g.IsNil() {
-			g.SetInitializer(llvm.Value{})
-			g.SetLinkage(llvm.ExternalLinkage)
-		}
-	}
 	if globals != nil {
-		// A type can reference the signatures of hundreds of host methods.
-		// Discard the redundant graph here, before it pulls in imports from
-		// packages which are private implementation details of the host.
-		for g := mod.FirstGlobal(); !g.IsNil(); g = llvm.NextGlobal(g) {
-			if g.IsDeclaration() || g.Name() == "llvm.used" || g.Name() == "llvm.compiler.used" {
-				continue
-			}
-			g.SetComdat(llvm.Comdat{})
-			g.SetVisibility(llvm.DefaultVisibility)
-			if g.Linkage() == llvm.WeakODRLinkage && globals[g.Name()] {
-				g.SetInitializer(llvm.Value{})
-				g.SetLinkage(llvm.ExternalLinkage)
-			} else {
-				g.SetLinkage(llvm.InternalLinkage)
-			}
-		}
-		for fn := mod.FirstFunction(); !fn.IsNil(); fn = llvm.NextFunction(fn) {
-			if !fn.IsDeclaration() && fn.Name() != "main.main" && fn.Name() != "main.init" {
-				fn.SetComdat(llvm.Comdat{})
-				fn.SetVisibility(llvm.DefaultVisibility)
-				fn.SetLinkage(llvm.InternalLinkage)
-			}
-		}
 		opts := llvm.NewPassBuilderOptions()
 		defer opts.Dispose()
 		if err := mod.RunPasses("globaldce", pkg.Prog.TargetMachine(), opts); err != nil {

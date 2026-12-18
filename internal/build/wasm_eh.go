@@ -2,9 +2,9 @@ package build
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/xgo-dev/llgo/internal/crosscompile"
+	"github.com/xgo-dev/llgo/internal/jsmodule"
 	"github.com/xgo-dev/llvm"
 )
 
@@ -21,30 +21,5 @@ func applyEmscriptenEHFeature(ctx *context, mod llvm.Module) {
 }
 
 func setWasmEHFeatures(mod llvm.Module, threads bool) {
-	required := []string{"exception-handling"}
-	if threads {
-		// Function attributes override the backend's command-line features.
-		// Preserve the capabilities selected by emcc -pthread: shared-memory
-		// objects require both, and TLS accesses require atomics lowering.
-		required = append(required, "atomics", "bulk-memory")
-	}
-	for fn := mod.FirstFunction(); !fn.IsNil(); fn = llvm.NextFunction(fn) {
-		if fn.IsDeclaration() {
-			continue
-		}
-		features := make([]string, 0, len(required))
-		for _, feature := range required {
-			features = append(features, "+"+feature)
-		}
-		for _, attr := range fn.GetFunctionAttributes() {
-			if attr.IsString() && attr.GetStringKind() == "target-features" {
-				for _, feature := range strings.Split(attr.GetStringValue(), ",") {
-					if feature != "" && !slices.Contains(required, strings.TrimLeft(feature, "+-")) {
-						features = append(features, feature)
-					}
-				}
-			}
-		}
-		fn.AddFunctionAttr(mod.Context().CreateStringAttribute("target-features", strings.Join(features, ",")))
-	}
+	jsmodule.SetEHFeatures(mod, threads)
 }

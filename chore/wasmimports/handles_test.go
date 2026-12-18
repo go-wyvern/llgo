@@ -13,6 +13,7 @@ import (
 
 func TestHandleMetadata(t *testing.T) {
 	t.Setenv("GOWORK", "off")
+	t.Setenv("LLGO_LLI_ARCHIVE", "")
 	dir := t.TempDir()
 	for name, src := range map[string]string{
 		"go.mod": "module example.org/host\n\ngo 1.23\n",

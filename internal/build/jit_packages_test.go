@@ -117,3 +117,45 @@ func TestJITWorkspaceRejectsInvalidPackages(t *testing.T) {
 		}
 	}
 }
+
+func TestWasmCompilerWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	temp := t.TempDir()
+	archive := filepath.Join(dir, "sdk", "liblli-compiler.a")
+	cmd := commandEnv{dir: dir, environ: withEnv(os.Environ(), "GOWORK="+filepath.Join(dir, "go.work"), "LLGO_LLI_ARCHIVE="+archive)}
+	if _, err := wasmCompilerWorkspace(cmd, temp); err == nil {
+		t.Fatal("missing LLVM bindings accepted")
+	}
+	const original = "go 1.25\nuse .\nreplace github.com/xgo-dev/llvm => ./native\nreplace example.org/guest => ./guest\n"
+	for name, text := range map[string]string{
+		"go.work": original, "go.mod": "module example.org/host\ngo 1.25\n",
+		"sdk/llvm-wasm/go.mod": "module github.com/xgo-dev/llvm\ngo 1.25\n",
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path, err := wasmCompilerWorkspace(cmd, temp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"sdk/llvm-wasm", "guest"} {
+		if !bytes.Contains(data, []byte(filepath.Join(dir, rel))) {
+			t.Errorf("missing %s in %s", rel, data)
+		}
+	}
+	if bytes.Contains(data, []byte("./native")) {
+		t.Errorf("native replacement survived: %s", data)
+	}
+	if data, err = os.ReadFile(filepath.Join(dir, "go.work")); err != nil || string(data) != original {
+		t.Fatalf("host workspace changed: %s, %v", data, err)
+	}
+}

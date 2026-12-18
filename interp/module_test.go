@@ -144,6 +144,12 @@ func TestStaticWasmCompiler(t *testing.T) {
 	t.Setenv("LLGO_LLI_ARCHIVE", archive)
 	_, root := browserContext(t)
 	dir := t.TempDir()
+	bundle := filepath.Join(dir, "imports.zip")
+	imports := exec.Command("go", "run", "./chore/wasmimports", "-native", "-o", bundle, "github.com/xgo-dev/llgo/interp/testdata/lli/api")
+	imports.Dir = root
+	if out, err := imports.CombinedOutput(); err != nil {
+		t.Fatalf("host imports: %v\n%s", err, out)
+	}
 	buildMixedHost(t, root, dir, ",llgo.wasmcompiler")
 	// Exercise compiler allocations across collections. A small fixture
 	// alone can finish before a live C++ pointer held in a Wasm local
@@ -168,7 +174,7 @@ func TestStaticWasmCompiler(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "../benchmark/wasm/lli/run-host.cjs", dir,
-		"testdata/lli/host.ll", "", "", file)
+		"testdata/lli/host.ll", bundle, "", file)
 	out, err := cmd.CombinedOutput()
 	if err != nil || !bytes.Contains(out, []byte("1564431467\n11355432\ncompiler ok\njit compile ok\njit callbacks ok")) || !bytes.Contains(out, []byte("lli ok")) {
 		t.Fatalf("static Wasm compiler: %v\n%s", err, out)
