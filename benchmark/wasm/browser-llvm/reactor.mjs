@@ -1,10 +1,10 @@
 // Minimal capabilities for compiling in-memory LLVM IR. No ambient filesystem,
 // environment or process access. Unsupported WASI operations return ENOSYS.
-export function createCompiler(module) {
+export function instantiateLLVM(module) {
     const wasi = {};
     for (const imp of WebAssembly.Module.imports(module)) {
         if (imp.module !== "wasi_snapshot_preview1" || imp.kind !== "function")
-            throw Error("unexpected compiler import: " + imp.name);
+            throw Error("unexpected LLVM import: " + imp.name);
         wasi[imp.name] = () => 52;
     }
     wasi.environ_sizes_get = (count, size) => {
@@ -17,6 +17,11 @@ export function createCompiler(module) {
     wasi.proc_exit = code => { throw Error("LLVM exited: " + code); };
     const e = new WebAssembly.Instance(module, { wasi_snapshot_preview1: wasi }).exports;
     e._initialize();
+    return e;
+}
+
+export function createCompiler(module) {
+    const e = instantiateLLVM(module);
     return {
         memory: e.memory,
         compile(ir) {

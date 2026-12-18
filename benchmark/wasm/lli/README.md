@@ -26,3 +26,33 @@ Use `-wasm` to emit IR with the JS target layout for a Wasm interpreter.
 Never execute a desktop module with a different pointer layout.
 This probe does not implement general Go program execution, external
 host calls, GC, goroutines or suspension. Only run known fixtures.
+
+## 4.2 · Browser
+
+Build the standalone LLVM interpreter, then generate both forms of the
+same smoke test with LLGo. The first build reuses the pinned, verified LLVM
+20.1.8 and WASI SDK 33 archives from the adjacent browser LLVM experiment.
+Set `LLVM_WASI_DIR` to its prepared build directory to work offline.
+
+```sh
+bash build-lli.sh
+go run . -wasm -out build/smoke ./testdata/smoke
+node --test test.mjs
+python3 -m http.server 8140 --bind 127.0.0.1 --directory ..
+```
+
+Open <http://127.0.0.1:8140/lli/>. A worker instantiates the interpreter,
+calls the kernel with different arguments and checks each result. It also
+rejects malformed IR, a missing Wasm target and a wrong function signature,
+then reloads text IR and bitcode in the same instance. The browser receives
+IR and the interpreter. Code generation and linking take place only on the
+build machine. The reactor uses a static process handle for LLVM's startup
+probe and has no dynamic library loader.
+
+The smoke report separates WebAssembly startup, bitcode loading and the
+first three calls. These times exclude transfer. Capacity is the size of
+the Wasm linear memory after the checks, not total browser memory. Only
+use trusted fixtures. Verification cannot make arbitrary LLVM IR safe.
+The desktop producer used LLVM 23.1.3. Newer LLVM releases can emit IR
+the LLVM 20 reader does not recognize. Pin matching releases for other
+programs or verify each artifact with the actual reader.

@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLGo · LLVM Interpreter</title>
+<style>
+  body { max-width: 54rem; margin: 4rem auto; padding: 0 1rem; font: 16px/1.5 system-ui; }
+  pre { background: #eef4f6; padding: 1rem; white-space: pre-wrap; }
+</style>
+<h1>LLGo · LLVM Interpreter</h1>
+<p>Loading LLGo bitcode and text IR in a browser worker.</p>
+<pre id="result">Running…</pre>
+<script type="module">
+  const out = document.querySelector("#result");
+  const worker = new Worker("worker.mjs", {type: "module"});
+  worker.onmessage = ({data}) => { out.textContent = JSON.stringify(data, null, 2); };
+  worker.onerror = event => { out.textContent = event.message; };
+</script>
