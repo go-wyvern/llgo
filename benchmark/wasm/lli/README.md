@@ -330,3 +330,34 @@ before every `Run`. Both must call the host successfully without changing
 the context settings. The host also compiles and replays a script class.
 The [mode table](../../../doc/design/wasm-modules.md#compile-once-and-replay)
 describes the available compilers and loaders.
+
+## 5.2 · Static WebAssembly backend and LLD
+
+Prepare the WASI archives as in 4.2. Use matching native `llvm-config` and
+`llvm-tblgen` on PATH (tested with LLVM 23). From this directory run
+
+```sh
+bash build-host.sh --with-compiler
+export LLGO_LLI_COMPILER_ARCHIVE="$PWD/build/liblli-compiler.a"
+go test -count=1 -run '^TestStaticWasmCompiler$' -v ../../../interp
+```
+
+For a custom host set `LLGO_LLI_ARCHIVE` to the absolute path of that
+archive and add `llgo.wasmcompiler` alongside `llgo.lli,llgo.dylink`.
+The default build still produces the smaller interpreter-only archive.
+
+The pinned LLD 20.1.8 Wasm driver consumes one LLVM-generated PIC object
+and writes directly into a reusable buffer. It uses no temporary files,
+LTO, subprocess, worker or separately instantiated compiler. LLVM and LLD
+share one copy of LLVM Support. An ordinary parse or link error returns
+diagnostics and the next request can run. Only use trusted wasm32 LLGo IR.
+The WASI build lacks process crash recovery, so a fatal backend error can
+still terminate the host. Calls are synchronous on the host worker.
+
+The fixture compiles `mix.ll` twice with different loop counts, checks
+invalid IR and a missing export in between, collects the heap, then runs
+both returned buffers through `Context.Run`. Chrome 157 loaded one
+50,157,394-byte test host and created no Wasm instance during compilation.
+Each run instantiated one shared-memory side module (885 and 883 bytes).
+The two calls printed `1564431467` and `11355432`. This is a functional
+test of the backend with already lowered LLGo IR.

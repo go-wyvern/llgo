@@ -17,10 +17,15 @@ func image(input js.Value) []byte {
 	return data
 }
 
+var checkCompiler func(*interp.Context)
+
 func main() {
 	ir := image(js.Global().Get("image"))
 	side := js.Global().Get("sideModule")
 	c := interp.NewContext()
+	if checkCompiler != nil {
+		checkCompiler(c)
+	}
 	for range 2 {
 		// Deliberately select the opposite compiler before each replay.
 		c.Mode, c.Target = interp.JIT, interp.TargetJSModule

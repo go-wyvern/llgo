@@ -96,16 +96,8 @@ func TestRunMixedImages(t *testing.T) {
 	}
 	c, root := browserContext(t)
 	dir := t.TempDir()
-	conf := build.NewDefaultConf(build.ModeBuild)
-	conf.Goos, conf.Goarch = "js", "wasm"
-	conf.Tags = "llgo.lli,llgo.dylink,llgo.wasm.nocallers,llgo.wasm.fibercache"
-	conf.PCLNMode, conf.PCLNModeSet = build.PCLNNone, true
-	conf.OptLevel = optlevel.O1
-	conf.OutFile = filepath.Join(dir, "host.wasm")
-	if _, err := build.Build(build.Invocation{Dir: root, Args: []string{"./interp/testdata/lli"}, Config: conf}); err != nil {
-		t.Fatal(err)
-	}
-	host, err := os.ReadFile(conf.OutFile)
+	hostPath := buildMixedHost(t, root, dir, "")
+	host, err := os.ReadFile(hostPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,5 +118,38 @@ func main(){api.Send(42)}`))
 	cmd := exec.CommandContext(ctx, "node", "../benchmark/wasm/lli/run-host.cjs", dir, "testdata/lli/host.ll", "", path)
 	if out, err := cmd.CombinedOutput(); err != nil || !bytes.Contains(out, []byte("mixed ok")) || !bytes.Contains(out, []byte("lli ok")) {
 		t.Fatalf("mixed replay: %v\n%s", err, out)
+	}
+}
+
+func buildMixedHost(t *testing.T, root, dir, extraTags string) string {
+	t.Helper()
+	conf := build.NewDefaultConf(build.ModeBuild)
+	conf.Goos, conf.Goarch = "js", "wasm"
+	conf.Tags = "llgo.lli,llgo.dylink,llgo.wasm.nocallers,llgo.wasm.fibercache" + extraTags
+	conf.PCLNMode, conf.PCLNModeSet = build.PCLNNone, true
+	conf.OptLevel = optlevel.O1
+	conf.OutFile = filepath.Join(dir, "host.wasm")
+	if _, err := build.Build(build.Invocation{Dir: root, Args: []string{"./interp/testdata/lli"}, Config: conf}); err != nil {
+		t.Fatal(err)
+	}
+	return conf.OutFile
+}
+
+func TestStaticWasmCompiler(t *testing.T) {
+	archive := os.Getenv("LLGO_LLI_COMPILER_ARCHIVE")
+	if archive == "" {
+		t.Skip("requires LLGO_LLI_COMPILER_ARCHIVE")
+	}
+	t.Setenv("LLGO_LLI_ARCHIVE", archive)
+	_, root := browserContext(t)
+	dir := t.TempDir()
+	buildMixedHost(t, root, dir, ",llgo.wasmcompiler")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "../benchmark/wasm/lli/run-host.cjs", dir,
+		"testdata/lli/host.ll", "", "", "../benchmark/wasm/browser-llvm/testdata/mix.ll")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !bytes.Contains(out, []byte("1564431467\n11355432\ncompiler ok")) || !bytes.Contains(out, []byte("lli ok")) {
+		t.Fatalf("static Wasm compiler: %v\n%s", err, out)
 	}
 }

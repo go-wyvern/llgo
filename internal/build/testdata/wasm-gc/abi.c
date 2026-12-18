@@ -107,12 +107,15 @@ int llgo_test_gc_aligned_alloc(void) {
 	}
 	emscripten_builtin_free(ptr);
 
-	ptr = NULL;
-	if (posix_memalign(&ptr, 65536, 257) != 0 || ptr == NULL ||
-		(uintptr_t)ptr % 65536 != 0) {
+	struct {
+		void *ptr;
+		volatile uint32_t guard;
+	} slot = {NULL, 0xabcdef01};
+	if (posix_memalign(&slot.ptr, 65536, 257) != 0 || slot.ptr == NULL ||
+		(uintptr_t)slot.ptr % 65536 != 0 || slot.guard != 0xabcdef01) {
 		return 0;
 	}
-	free(ptr);
+	free(slot.ptr);
 #endif
 	return 1;
 }

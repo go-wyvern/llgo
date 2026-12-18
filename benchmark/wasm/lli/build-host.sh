@@ -22,14 +22,29 @@ clang++ --target=wasm32-wasip1 --sysroot="$sdk/wasi-sysroot-33.0+m" \
     "${flags[@]}" -c "$out/Suspend.cpp" -o "$out/Suspend.o"
 em++ "${flags[@]}" -c testdata/bridge.cpp -o "$out/bridge.o"
 emcc -Oz -c testdata/compat.c -o "$out/compat.o"
-libs=( Analysis AsmParser BinaryFormat BitReader BitstreamReader CodeGen Core DebugInfoDWARF Demangle ExecutionEngine IRReader Interpreter MC MCParser Object ProfileData Remarks RuntimeDyld Support Target TargetParser TextAPI TransformUtils )
+archive="$out/liblli.a"
+objects=("$out/bridge.o" "$out/compat.o")
+case "${1:-}" in
+    --with-compiler)
+        bash build-lld.sh "$sdk" "$out"
+        archive="$out/liblli-compiler.a"
+        objects+=("$out"/compiler/*.o)
+        # wasm-ld only pulls reachable members from this single archive.
+        archives=("$sdk"/package/out/lib/libLLVM*.a)
+        ;;
+    "")
+        libs=( Analysis AsmParser BinaryFormat BitReader BitstreamReader CodeGen Core DebugInfoDWARF Demangle ExecutionEngine IRReader Interpreter MC MCParser Object ProfileData Remarks RuntimeDyld Support Target TargetParser TextAPI TransformUtils )
+        archives=()
+        for lib in "${libs[@]}"; do archives+=("$sdk/package/out/lib/libLLVM$lib.a"); done
+        ;;
+    *) echo "usage: $0 [--with-compiler]" >&2; exit 2 ;;
+esac
 {
- echo "create $out/liblli.a"
- echo "addmod $out/bridge.o"
- echo "addmod $out/compat.o"
- for lib in "${libs[@]}"; do echo "addlib $sdk/package/out/lib/libLLVM$lib.a"; done
- echo save
- echo end
+    echo "create $archive"
+    for file in "${objects[@]}"; do echo "addmod $file"; done
+    for file in "${archives[@]}"; do echo "addlib $file"; done
+    echo save
+    echo end
 } | llvm-ar -M
-llvm-ar d "$out/liblli.a" compat.c.obj Execution.cpp.obj
-llvm-ar r "$out/liblli.a" "$out/Suspend.o"
+llvm-ar d "$archive" compat.c.obj Execution.cpp.obj
+llvm-ar r "$archive" "$out/Suspend.o"

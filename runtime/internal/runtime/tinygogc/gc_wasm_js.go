@@ -2,7 +2,11 @@
 
 package tinygogc
 
-import "unsafe"
+import (
+	"unsafe"
+
+	c "github.com/xgo-dev/llgo/runtime/internal/clite"
+)
 
 func wasmCalloc(nmemb, size uintptr) unsafe.Pointer {
 	totalSize := nmemb * size
@@ -56,7 +60,7 @@ func memalign(alignment, size uintptr) unsafe.Pointer {
 }
 
 //export posix_memalign
-func posixMemalign(result *unsafe.Pointer, alignment, size uintptr) int32 {
+func posixMemalign(result *c.Ulong, alignment, size uintptr) int32 {
 	if !wasmValidMemalign(alignment) {
 		return 22
 	}
@@ -64,7 +68,9 @@ func posixMemalign(result *unsafe.Pointer, alignment, size uintptr) int32 {
 	if ptr == nil {
 		return 12
 	}
-	*result = ptr
+	// C passes a void **. On memory32 the C slot is four bytes even when
+	// Go pointer slots are eight bytes. Preserve the adjacent C stack word.
+	*result = c.Ulong(uintptr(ptr))
 	return 0
 }
 

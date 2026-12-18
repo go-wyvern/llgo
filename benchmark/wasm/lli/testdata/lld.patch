@@ -1,0 +1,145 @@
+--- a/Common/ErrorHandler.cpp
++++ b/Common/ErrorHandler.cpp
+@@ -90,24 +90,11 @@
+       e.outputBuffer->discard();
+   }
+
+-  // Re-throw a possible signal or exception once/if it was caught by
+-  // safeLldMain().
+-  CrashRecoveryContext::throwIfCrash(val);
+-
+-  // Dealloc/destroy ManagedStatic variables before calling _exit().
+-  // In an LTO build, allows us to get the output of -time-passes.
+-  // Ensures that the thread pool for the parallel algorithms is stopped to
+-  // avoid intermittent crashes on Windows when exiting.
+-  if (!CrashRecoveryContext::GetCurrent())
+-    llvm_shutdown();
+-
++  // WASI LLVM has no CrashRecoveryContext. Only fatal diagnostics reach
++  // this path. Ordinary link errors return through wasm::link.
+   if (hasContext())
+     lld::errorHandler().flushStreams();
+-
+-  // When running inside safeLldMain(), restore the control flow back to the
+-  // CrashRecoveryContext. Otherwise simply use _exit(), meanning no cleanup,
+-  // since we want to avoid further crashes on shutdown.
+-  llvm::sys::Process::Exit(val, /*NoCleanup=*/true);
++  __builtin_trap();
+ }
+
+ void lld::diagnosticHandler(const DiagnosticInfo &di) {
+--- a/wasm/Driver.cpp
++++ b/wasm/Driver.cpp
+@@ -835,7 +835,7 @@
+ static const char *getReproduceOption(opt::InputArgList &args) {
+   if (auto *arg = args.getLastArg(OPT_reproduce))
+     return arg->getValue();
+-  return getenv("LLD_REPRODUCE");
++  return nullptr; // An embedded link never writes reproduction archives.
+ }
+
+ // Force Sym to be entered in the output. Used for -u or equivalent.
+@@ -1408,37 +1408,12 @@
+   // Create wrapped symbols for -wrap option.
+   std::vector<WrappedSymbol> wrapped = addWrappedSymbols(args);
+
+-  // If any of our inputs are bitcode files, the LTO code generator may create
+-  // references to certain library functions that might not be explicit in the
+-  // bitcode file's symbol table. If any of those library functions are defined
+-  // in a bitcode file in an archive member, we need to arrange to use LTO to
+-  // compile those archive members by adding them to the link beforehand.
+-  //
+-  // We only need to add libcall symbols to the link before LTO if the symbol's
+-  // definition is in bitcode. Any other required libcall symbols will be added
+-  // to the link after LTO when we add the LTO object file to the link.
++  // The embedded backend always supplies a final relocatable Wasm object.
+   if (!ctx.bitcodeFiles.empty()) {
+-    llvm::Triple TT(ctx.bitcodeFiles.front()->obj->getTargetTriple());
+-    for (auto *s : lto::LTO::getRuntimeLibcallSymbols(TT))
+-      handleLibcall(s);
+-  }
+-  if (errorCount())
++    error("the embedded linker does not accept LTO input");
+     return;
++  }
+
+-  // We process the stub libraries once beofore LTO to ensure that any possible
+-  // required exports are preserved by the LTO process.
+-  processStubLibrariesPreLTO();
+-
+-  // Do link-time optimization if given files are LLVM bitcode files.
+-  // This compiles bitcode files into real object files.
+-  symtab->compileBitcodeFiles();
+-  if (errorCount())
+-    return;
+-
+-  // The LTO process can generate new undefined symbols, specifically libcall
+-  // functions.  Because those symbols might be declared in a stub library we
+-  // need the process the stub libraries once again after LTO to handle all
+-  // undefined symbols, including ones that didn't exist prior to LTO.
+   processStubLibraries();
+
+   writeWhyExtract();
+--- a/wasm/InputFiles.cpp
++++ b/wasm/InputFiles.cpp
+@@ -66,21 +66,17 @@
+
+ std::unique_ptr<llvm::TarWriter> tar;
+
+-std::optional<MemoryBufferRef> readFile(StringRef path) {
+-  log("Loading: " + path);
++// The embedding host keeps the object alive until this link finishes.
++extern "C" const char *llgo_lld_input(size_t *size);
+
+-  auto mbOrErr = MemoryBuffer::getFile(path);
+-  if (auto ec = mbOrErr.getError()) {
+-    error("cannot open " + path + ": " + ec.message());
++std::optional<MemoryBufferRef> readFile(StringRef path) {
++  size_t size = 0;
++  const char *data = llgo_lld_input(&size);
++  if (path != "script.o" || !data || !size) {
++    error("no in-memory object for " + path);
+     return std::nullopt;
+   }
+-  std::unique_ptr<MemoryBuffer> &mb = *mbOrErr;
+-  MemoryBufferRef mbref = mb->getMemBufferRef();
+-  make<std::unique_ptr<MemoryBuffer>>(std::move(mb)); // take MB ownership
+-
+-  if (tar)
+-    tar->append(relativeToRoot(path), mbref.getBuffer());
+-  return mbref;
++  return MemoryBufferRef(StringRef(data, size), path);
+ }
+
+ InputFile *createObjectFile(MemoryBufferRef mb, StringRef archiveName,
+--- a/wasm/Writer.cpp
++++ b/wasm/Writer.cpp
+@@ -47,6 +47,7 @@
+ using namespace llvm::wasm;
+
+ namespace lld::wasm {
++std::unique_ptr<FileOutputBuffer> llgoOutputBuffer(uint64_t size);
+ static constexpr int stackAlignment = 16;
+ static constexpr int heapAlignment = 16;
+
+@@ -1862,17 +1863,9 @@
+
+ // Open a result file.
+ void Writer::openFile() {
+-  log("writing: " + ctx.arg.outputFile);
+-
+-  Expected<std::unique_ptr<FileOutputBuffer>> bufferOrErr =
+-      FileOutputBuffer::create(ctx.arg.outputFile, fileSize,
+-                               FileOutputBuffer::F_executable);
+-
+-  if (!bufferOrErr)
+-    error("failed to open " + ctx.arg.outputFile + ": " +
+-          toString(bufferOrErr.takeError()));
+-  else
+-    buffer = std::move(*bufferOrErr);
++  buffer = llgoOutputBuffer(fileSize);
++  if (!buffer)
++    error("linked output too large");
+ }
+
+ void Writer::createHeader() {
