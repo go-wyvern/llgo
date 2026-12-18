@@ -31,7 +31,9 @@ import (
 // it changes the value (int32→string, narrowing) and cannot reuse the
 // argument's raw constant.
 func (p *context) foldConstantMakeValue(b llssa.Builder, fn *ssa.Function, call *ssa.CallCommon) (llssa.Expr, bool) {
-	if call == nil || call.Value == nil {
+	// Folding a box would bake the editable callee's old implementation
+	// into every caller before LLVM sees the call.
+	if p.editable[fn] || p.options.UpdateFunctions || call == nil || call.Value == nil {
 		return llssa.Expr{}, false
 	}
 	param, concrete, ok := analyzeTrivialIfaceBox(fn)

@@ -12,7 +12,7 @@ import (
 )
 
 //go:linkname asyncify C.llgo_asyncify
-func asyncify(wasm *byte, size *uint32, leaves *byte, length uint32, count *uint32) *byte
+func asyncify(wasm *byte, size *uint32, leaves *byte, length uint32, count *uint32, editable uint32) *byte
 
 //go:linkname releaseWasm C.llgo_release_wasm
 func releaseWasm()
@@ -21,7 +21,7 @@ func releaseWasm()
 func compileWasm(ir *byte, n uint32, size *uint32) *byte
 
 //go:linkname compileNative C.llgo_compile_native
-func compileNative(m unsafe.Pointer, size *uint32, profile *Profile, level uint32) *byte
+func compileNative(m unsafe.Pointer, size *uint32, profile *Profile, level uint32, symbols *byte, length, patch uint32) *byte
 
 //go:linkname now C.emscripten_get_now
 func now() float64
@@ -40,11 +40,16 @@ var compilerMu sync.Mutex
 // CompileModule takes ownership of the lowered program. Once LLD has
 // finished, its result is independent of the LLVM context. Release the
 // latter before Binaryen constructs a second in-memory representation.
-func CompileModule(pkg llssa.Package, profile *Profile, level uint32, leaves []byte) ([]byte, error) {
+func CompileModule(pkg llssa.Package, profile *Profile, level uint32, leaves []byte, symbols []byte, patch bool) ([]byte, error) {
 	compilerMu.Lock()
 	defer compilerMu.Unlock()
 	var size uint32
-	p := compileNative(unsafe.Pointer(pkg.Module().C), &size, profile, level)
+	var update uint32
+	if patch {
+		update = 1
+	}
+	p := compileNative(unsafe.Pointer(pkg.Module().C), &size, profile, level, unsafe.SliceData(symbols), uint32(len(symbols)), update)
+	runtime.KeepAlive(symbols)
 	var start float64
 	if profile != nil {
 		start = now()
@@ -53,7 +58,7 @@ func CompileModule(pkg llssa.Package, profile *Profile, level uint32, leaves []b
 	if profile != nil {
 		profile.DisposeMs = now() - start
 	}
-	return linkedBytes(p, size, profile, leaves)
+	return linkedBytes(p, size, profile, leaves, uint32(len(symbols)))
 }
 
 // CompileWasm emits a dylink side module from trusted, wasm32 LLGo IR.
@@ -67,10 +72,10 @@ func CompileWasm(ir []byte) ([]byte, error) {
 	var size uint32
 	p := compileWasm(&ir[0], uint32(len(ir)), &size)
 	runtime.KeepAlive(ir)
-	return linkedBytes(p, size, nil, nil)
+	return linkedBytes(p, size, nil, nil, 0)
 }
 
-func linkedBytes(p *byte, size uint32, profile *Profile, leaves []byte) ([]byte, error) {
+func linkedBytes(p *byte, size uint32, profile *Profile, leaves []byte, editable uint32) ([]byte, error) {
 	if p == nil {
 		return nil, errors.New("LLVM returned no result")
 	}
@@ -86,7 +91,7 @@ func linkedBytes(p *byte, size uint32, profile *Profile, leaves []byte) ([]byte,
 		start = now()
 	}
 	var count uint32
-	p = asyncify(p, &size, unsafe.SliceData(leaves), uint32(len(leaves)), &count)
+	p = asyncify(p, &size, unsafe.SliceData(leaves), uint32(len(leaves)), &count, editable)
 	runtime.KeepAlive(leaves)
 	if profile != nil {
 		profile.LeafImports = count

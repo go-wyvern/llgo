@@ -142,6 +142,7 @@ const watchdog = setTimeout(() => { throw Error('unsettled compile'); }, 5000);
 
   for (const optLevel of [-1, 3, 0.5, "1", null])
     await assert.rejects(compile({optLevel}), /optLevel/);
+  await assert.rejects(compile({incremental:"file"}), /incremental/);
   host.noSuspend = 'pkg.leaf';
   const profiled = compile({profile:true, optLevel:0});
   delete host.noSuspend;
@@ -164,6 +165,7 @@ const watchdog = setTimeout(() => { throw Error('unsettled compile'); }, 5000);
     const worker = workers.at(-1);
     const server = realm('llgo.compile', emit => {
       const slot = server.__llgoDynamic.editState;
+      assert.equal(!!slot.functionMode, opts.incremental === 'function');
       assert.equal(!!slot.image, expected);
       if (expected) {
         assert.equal(slot.previous, 'template');
@@ -204,6 +206,14 @@ const watchdog = setTimeout(() => { throw Error('unsettled compile'); }, 5000);
   await edit(1,false,{wasm});
   await edit(1,true,{wasm});
   await edit(1,false,{wasm:new WebAssembly.Module(image)});
+  // A numeric template and an independently callable function image
+  // produced by the same compiler are not interchangeable.
+  await edit(1,false,{wasm,incremental:'function'});
+  await edit(1,true,{wasm,incremental:'function'});
+  await edit(1,false,{wasm});
+  await edit(1,false,{incremental:'function'});
+  await edit(1,true,{incremental:'function'});
+  await edit(2,false,{incremental:'function'});
   const broken = compile({onProgress() { throw Error('observer failed'); }});
   const bad = workers.at(-1);
   bad.onmessage({data:{type:type+'.progress',stage:'ready',at:10}});

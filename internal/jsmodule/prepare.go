@@ -14,11 +14,17 @@ import (
 // frontend runs on the desktop or in the browser. The caller must run
 // global DCE after replacing definitions with imports from the host.
 func Prepare(pkg llssa.Package, globals map[string]bool) error {
+	return PrepareFunctions(pkg, globals, map[string]bool{"main.init": true, "main.main": true})
+}
+
+// PrepareFunctions roots a partial update at the requested LLVM symbols,
+// retaining the same external host ABI as Prepare.
+func PrepareFunctions(pkg llssa.Package, globals, names map[string]bool) error {
 	mod := pkg.Module()
 	mod.SetTarget(pkg.Prog.Target().Spec().Triple)
 	mod.SetDataLayout(pkg.Prog.DataLayout())
 	SetEHFeatures(mod, false)
-	for _, name := range []string{"main.init", "main.main"} {
+	for name := range names {
 		if fn := mod.NamedFunction(name); fn.IsNil() || fn.BasicBlocksCount() == 0 {
 			return fmt.Errorf("llgo: script is missing %s", name)
 		}
@@ -57,7 +63,7 @@ func Prepare(pkg llssa.Package, globals map[string]bool) error {
 					fn.SetComdat(llvm.Comdat{})
 					fn.SetLinkage(llvm.ExternalLinkage)
 				}
-			} else if fn.Name() != "main.main" && fn.Name() != "main.init" {
+			} else if !names[fn.Name()] {
 				fn.SetComdat(llvm.Comdat{})
 				fn.SetVisibility(llvm.DefaultVisibility)
 				fn.SetLinkage(llvm.InternalLinkage)

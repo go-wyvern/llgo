@@ -167,6 +167,11 @@ func (p *context) escapeCallContract(fn *ssa.Function) (goescape.Summary, bool) 
 }
 
 func (p *context) inspectEscapeBody(fn *ssa.Function) bool {
+	// Reusing a caller after a callee starts retaining a pointer must not
+	// expose a stack address. Treat editable bodies like external calls.
+	if p.editable[fn] {
+		return false
+	}
 	if fn.TypeParams().Len() != 0 && len(fn.TypeArgs()) == 0 {
 		return false
 	}

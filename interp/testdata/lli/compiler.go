@@ -116,6 +116,65 @@ func compileAndRun(c *interp.Context) {
 		m.Close()
 	}
 	println("jit callbacks ok")
+	checkFunctionEdit(c)
+}
+
+// A call that LLVM could normally fold must see the new callee even
+// though main and the intermediate caller are both reused.
+func checkFunctionEdit(replay *interp.Context) {
+	const src = `package main
+import "github.com/xgo-dev/llgo/interp/testdata/lli/api"
+func calculate(x int) int { return x + 1 }
+func caller() int { return calculate(20) }
+func main() { api.Send(caller()) }
+`
+	jit := interp.NewContext(interp.JIT)
+	var err error
+	jit.Imports, err = interp.ReadImports(image(js.Global().Get("bundle")))
+	if err != nil {
+		panic(err)
+	}
+	linker := js.Global().Get("__llgoDynamic")
+	defer linker.Delete("editState")
+	defer linker.Delete("compileStats")
+	defer api.Subscribe(nil)
+	var previous js.Value
+	for i, want := range []int{21, 40, 21} {
+		text := src
+		if i == 1 {
+			text = strings.Replace(src, "x + 1", "x * 2", 1)
+		}
+		edit := js.Global().Get("Object").New()
+		edit.Set("functionMode", true)
+		if i != 0 {
+			edit.Set("previous", previous.Get("key"))
+			edit.Set("image", previous.Get("image"))
+		}
+		stats := js.Global().Get("Object").New()
+		linker.Set("editState", edit)
+		linker.Set("compileStats", stats)
+		code, err := jit.Compile("script.go", []byte(text))
+		if err != nil {
+			panic(err)
+		}
+		if !edit.Get("key").Truthy() || edit.Get("reused").Truthy() != (i != 0) {
+			panic("unexpected function cache result: " + stats.Get("fallback").String())
+		}
+		names := stats.Get("compiledFunctions")
+		if i != 0 && (names.Length() != 1 || names.Index(0).String() != "main.calculate" || stats.Get("reusedFunctions").Int() != 2) {
+			panic("rebuilt an unchanged caller")
+		}
+		buf := js.Global().Get("Uint8Array").New(len(code))
+		js.CopyBytesToJS(buf, code)
+		edit.Set("image", buf)
+		previous = edit
+		got := 0
+		api.Subscribe(func(n int) int { got = n; return n })
+		if exit, err := replay.Run(code); err != nil || exit != 0 || got != want {
+			panic("stale result in reused caller")
+		}
+	}
+	println("function edit ok")
 }
 
 func checkFrontendImports(c *interp.Context) {

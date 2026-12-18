@@ -63,6 +63,13 @@ var (
 
 // Options contains frontend behavior for one package compilation.
 type Options struct {
+	// EditableFunctions marks source functions whose bodies may be replaced.
+	// Do not let their current escape or recover facts become assumptions
+	// baked into callers. Closures are owned by the enclosing function.
+	EditableFunctions []*ssa.Function
+	// UpdateFunctions emits only EditableFunctions. Other source symbols
+	// are external references to an already compiled application.
+	UpdateFunctions bool
 	// GuardPackageInitCalls lists package initializers with a weak enabled
 	// default. A closed final link may override the default.
 	GuardPackageInitCalls []string
@@ -202,6 +209,7 @@ type debugStableParam struct {
 }
 
 type context struct {
+	editable             map[*ssa.Function]bool
 	prog                 llssa.Program
 	pkg                  llssa.Package
 	fn                   llssa.Function
@@ -910,7 +918,7 @@ func (p *context) compileFuncDecl(pkg llssa.Package, f *ssa.Function) (llssa.Fun
 		fn.AllowSIMDDispatcherInlining()
 	}
 	p.funcs[f] = fn
-	if p.options.DeclarationsOnly {
+	if p.options.DeclarationsOnly || p.options.UpdateFunctions && !p.editable[f] {
 		return fn, nil, goFunc
 	}
 	isCgo := isCgoExternSymbol(f)
@@ -1024,8 +1032,13 @@ func (p *context) compileFuncDecl(pkg llssa.Package, f *ssa.Function) (llssa.Fun
 			}
 			p.prepareExportedLocalContext(f)
 			p.bvals = make(map[ssa.Value]llssa.Expr)
-			p.mapLitLoops = collectLargeMapLits(f)
-			p.applyMapLitPlans(p.mapLitLoops)
+			// A static composite plan can elide calls to a boxing
+			// constructor whose implementation may later change.
+			p.mapLitLoops = nil
+			if len(p.editable) == 0 {
+				p.mapLitLoops = collectLargeMapLits(f)
+				p.applyMapLitPlans(p.mapLitLoops)
+			}
 			p.prepareStringConcatPlans(f)
 			p.methodNilDerefChecks, p.recvNilDerefChecks = collectMethodNilDerefChecks(f, p.options.ReceiverNilChecks)
 			p.prepareCooperativeSafepoints(f, isCgo)
@@ -3554,13 +3567,48 @@ func newPackageEx(prog llssa.Program, ct *CallerTracking, patches Patches, rewri
 		defer ret.FinalizeDebug()
 	}
 
-	if ct == nil {
+	var editable map[*ssa.Function]bool
+	if len(options.EditableFunctions) != 0 {
+		// Scope these facts to this compilation. Synthetic wrappers and
+		// deferred calls must assume each editable entry may recover, even
+		// when it happens not to call recover in the current version.
+		ct = NewCallerTracking()
+		editable = make(map[*ssa.Function]bool)
+		var mark func(*ssa.Function)
+		mark = func(fn *ssa.Function) {
+			editable[fn] = true
+			for _, child := range fn.AnonFuncs {
+				mark(child)
+			}
+		}
+		for _, fn := range options.EditableFunctions {
+			mark(fn)
+			ct.recover.scopes[fn] = true
+		}
+		if options.UpdateFunctions {
+			// Imports have no bodies. Avoid building every promoted method
+			// wrapper to answer caller queries on an isolated update.
+			a := analyzeCallerTrackingPackage(pkg, options.EditableFunctions)
+			// Non-selected declarations can also be replaced later. Hide
+			// their recover facts even when supplied a complete SSA package.
+			for fn := range a.funcs {
+				if !editable[fn] {
+					ct.recover.scopes[fn] = true
+				}
+			}
+			ct.base[pkg] = a.base
+			ct.extended[pkg] = computeRuntimeCallerFuncSets(ct.recoverAnalysis(),
+				pkg, a.funcs, a.base, a.trackable,
+				func(dep *ssa.Package) map[*ssa.Function]bool { return ct.base[dep] })
+		}
+	} else if ct == nil {
 		ct = NewCallerTracking()
 	}
 	if ct.inlines == nil {
 		ct.inlines = newInlineFacts()
 	}
 	ctx := &context{
+		editable:         editable,
 		prog:             prog,
 		pkg:              ret,
 		fset:             pkgProg.Fset,
@@ -3607,7 +3655,7 @@ func newPackageEx(prog llssa.Program, ct *CallerTracking, patches Patches, rewri
 	ctx.prog.SetPatch(ctx.patchType)
 	ctx.prog.SetCompileMethods(ctx.checkCompileMethods)
 	ret.SetResolveLinkname(ctx.resolveLinkname)
-	if ctx.options.EscapeAnalysis == nil {
+	if ctx.options.EscapeAnalysis == nil && !options.UpdateFunctions {
 		ctx.options.EscapeAnalysis = ctx.analyzeEscape()
 	}
 
@@ -3655,6 +3703,12 @@ func initFnNameOfHasPatch(name string) string {
 }
 
 func processPkg(ctx *context, ret llssa.Package, pkg *ssa.Package) {
+	if ctx.options.UpdateFunctions {
+		for _, f := range ctx.options.EditableFunctions {
+			ctx.compileFuncDecl(ret, f)
+		}
+		return
+	}
 	type namedMember struct {
 		name string
 		val  ssa.Member
@@ -4074,6 +4128,9 @@ func (p *context) resolveLinkname(name string) string {
 // but promoted wrappers can be synthesized only when a use-site asks for a
 // method table, so emit those wrappers on demand.
 func (p *context) checkCompileMethods(pkg llssa.Package, typ types.Type) {
+	if p.options.UpdateFunctions {
+		return
+	}
 	nt := typ
 retry:
 	switch t := types.Unalias(nt).(type) {

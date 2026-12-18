@@ -44,7 +44,7 @@ func (p *context) prepareCooperativeSafepoints(fn *ssa.Function, isCgo bool) {
 	if len(p.safepoints) == 0 && !p.options.ShadowStack && !p.options.DebuggerFrames &&
 		p.prog.LogicalGoroutineLocalityEnabled() && !p.prog.ThreadLocalGCRootsEnabled() &&
 		p.prog.Target() != nil && p.prog.Target().GOOS == "js" && p.prog.Target().GOARCH == "wasm" {
-		p.safepointEntry = boundedCallCost(fn, 768, 6) < 0
+		p.safepointEntry = p.boundedCallCost(fn, 768, 6) < 0
 	}
 }
 
@@ -52,7 +52,7 @@ func (p *context) prepareCooperativeSafepoints(fn *ssa.Function, isCgo bool) {
 // work. Count repeated calls separately. Generic instances and synthetic
 // wrappers may call back into this package and must retain a poll.
 // A finite depth bound also rejects mutual recursion without a visited set.
-func boundedCallCost(fn *ssa.Function, budget, depth int) int {
+func (p *context) boundedCallCost(fn *ssa.Function, budget, depth int) int {
 	if depth == 0 || fn == nil || len(fn.Blocks) == 0 {
 		return -1
 	}
@@ -76,12 +76,17 @@ func boundedCallCost(fn *ssa.Function, budget, depth int) int {
 				if child == nil || child.Pkg == nil || child.Origin() != nil || child.Synthetic != "" {
 					return -1
 				}
+				// A replacement may turn a direct callee into an unbounded
+				// call tree. Never use its current size to remove this poll.
+				if p.editable[child] || (p.options.UpdateFunctions && child.Pkg == fn.Pkg) {
+					return -1
+				}
 				// A loop has its own entry and backedge polls. Static Go
 				// imports cannot form a cycle across package boundaries.
 				if child.Pkg != fn.Pkg || !smallPollRegion(child) || len(safepointplan.Backedges(child)) != 0 {
 					continue
 				}
-				budget = boundedCallCost(child, budget, depth-1)
+				budget = p.boundedCallCost(child, budget, depth-1)
 				if budget < 0 {
 					return -1
 				}

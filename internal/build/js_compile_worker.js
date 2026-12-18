@@ -26,6 +26,9 @@
         }
         // A caller can compile the compiler once per editor session. Cloning a
         // WebAssembly.Module into each worker shares no instance or memory.
+        if (incremental !== false && incremental !== true && incremental !== "function") {
+            throw new TypeError("LLGo: incremental must be a boolean or 'function'");
+        }
         const compiled = wasm instanceof WebAssembly.Module;
         const request = {wasm: compiled ? wasm : new URL(wasm, location.href).href, entry, args,
             globals: host.globals, noRecover: host.noRecover};
@@ -39,9 +42,10 @@
         if (incremental) {
             if (compiled && !compilerIDs.has(wasm)) compilerIDs.set(wasm, ++nextID);
             scope = JSON.stringify([workerURL.href, compiled ? compilerIDs.get(wasm) : request.wasm, entry, host.globals,
-                host.noRecover, request.noSuspend, request.optLevel, profile]);
+                host.noRecover, request.noSuspend, request.optLevel, profile, incremental]);
             const last = edits.get(host);
-            request.edit = last?.scope === scope ? last.edit : {};
+            request.edit = last?.scope === scope ? {...last.edit} : {};
+            if (incremental === "function") request.edit.functionMode = true;
         }
         const worker = new Worker(workerURL, {name});
         let timer, abort;
@@ -124,7 +128,10 @@
             if (!linker) throw new Error("LLGo: compiler needs llgo.dylink");
             let image, count = 0;
             const compiler = await digest;
-            if (compiler) linker.editState = edit.compiler === compiler ? edit : {};
+            if (compiler) {
+                linker.editState = edit.compiler === compiler ? edit : {};
+                if (edit.functionMode) linker.editState.functionMode = true;
+            }
             linker.globals = globals;
             linker.noRecover = noRecover;
             linker.noSuspend = noSuspend;

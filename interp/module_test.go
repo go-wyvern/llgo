@@ -176,7 +176,7 @@ func TestStaticWasmCompiler(t *testing.T) {
 	cmd := exec.CommandContext(ctx, "node", "../benchmark/wasm/lli/run-host.cjs", dir,
 		"testdata/lli/host.ll", bundle, "", file)
 	out, err := cmd.CombinedOutput()
-	if err != nil || !bytes.Contains(out, []byte("1564431467\n11355432\ncompiler ok\njit compile ok\njit callbacks ok")) || !bytes.Contains(out, []byte("lli ok")) {
+	if err != nil || !bytes.Contains(out, []byte("1564431467\n11355432\ncompiler ok\njit compile ok\njit callbacks ok\nfunction edit ok")) || !bytes.Contains(out, []byte("lli ok")) {
 		t.Fatalf("static Wasm compiler: %v\n%s", err, out)
 	}
 }

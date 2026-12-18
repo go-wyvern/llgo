@@ -5,12 +5,15 @@ package interp
 import (
 	"errors"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall/js"
 
+	"github.com/xgo-dev/llgo/interp/internal/jsimage"
 	"github.com/xgo-dev/llgo/interp/internal/jsnative"
 	"github.com/xgo-dev/llgo/interp/internal/llivm"
 	llssa "github.com/xgo-dev/llgo/ssa"
+	"github.com/xgo-dev/llvm"
 )
 
 // Collect the frontend graphs after the lowering frame has returned and
@@ -55,16 +58,6 @@ func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	checked, edits, reused := c.prepareEdit(exports.Get("editState"), pkg, checked)
-	if reused != nil {
-		mark("reused")
-		return reused, c.runContext().Err()
-	}
-	input, err := checked.BuildSSA()
-	if err != nil {
-		return nil, err
-	}
-	mark("ssa")
 	globals := make(map[string]bool)
 	for _, name := range strings.Split(exports.Get("globals").String(), "\x00") {
 		globals[name] = true
@@ -79,7 +72,181 @@ func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
 			noRecover[name] = true
 		}
 	}
-	out, err := jsnative.Lower(input, checked.Syntax, c.Imports[llssa.PkgRuntime], globals, noRecover)
+	level := uint32(2)
+	if value := exports.Get("optLevel"); value.Type() == js.TypeNumber {
+		level = uint32(value.Int())
+	}
+	var leaves []byte
+	if value := exports.Get("noSuspend"); value.Type() == js.TypeString {
+		leaves = []byte(value.String())
+	}
+	stats := exports.Get("compileStats")
+	state := exports.Get("editState")
+	driver := moduleCompiler{
+		context: c, globals: globals, noRecover: noRecover, leaves: leaves,
+		level: level, stats: stats, mark: mark,
+	}
+	if state.Type() == js.TypeObject && state.Get("functionMode").Truthy() {
+		return driver.compileEditable(pkg, checked, state)
+	}
+	checked, edits, reused := c.prepareEdit(state, pkg, checked)
+	if reused != nil {
+		mark("reused")
+		return reused, c.runContext().Err()
+	}
+	return driver.build(checked, edits, nil, false)
+}
+
+type moduleCompiler struct {
+	context            *Context
+	globals, noRecover map[string]bool
+	leaves             []byte
+	level              uint32
+	stats              js.Value
+	mark               func(string)
+	symbols            []string
+}
+
+func (d *moduleCompiler) fallback(reason string) {
+	if d.stats.Type() == js.TypeObject {
+		d.stats.Set("fallback", reason)
+	}
+}
+
+// compileEditable first tries a patch, then a fresh editable image. If
+// isolation itself fails, use the ordinary compiler without caching it.
+func (d *moduleCompiler) compileEditable(pkg *Package, checked *CheckedPackage, state js.Value) ([]byte, error) {
+	if !d.globals["__llgo_module_nocallers"] {
+		d.fallback("function edits require llgo.wasm.nocallers")
+		return d.build(checked, nil, nil, false)
+	}
+	c := d.context
+	archive := workerArchive.key(c.Imports)
+	previous := ""
+	if prev := state.Get("previous"); prev.Type() == js.TypeString {
+		previous = prev.String()
+	}
+	for {
+		plan := planFunctions(pkg, checked, archive)
+		if plan == nil {
+			d.fallback("unsupported declarations or import archive")
+			break
+		}
+		selected, update := plan.selectBodies(previous)
+		if update {
+			plan.restrict(selected)
+		} else if previous != "" {
+			d.fallback("declarations, file or import archive changed")
+		}
+		data, err := d.functions(checked, plan, selected, update, state)
+		if err == nil {
+			state.Set("key", plan.key)
+			state.Set("reused", update)
+			if update {
+				d.mark("reused")
+			}
+			return data, nil
+		}
+		if cancelled := c.runContext().Err(); cancelled != nil {
+			return nil, cancelled
+		}
+		d.fallback(err.Error())
+		// Reparse before retrying. The filtered AST and any state created
+		// while lowering the failed build cannot be reused.
+		checked, err = c.CheckPackage("main", map[string][]byte{pkg.filename: pkg.source})
+		if err != nil {
+			return nil, err
+		}
+		if !update {
+			break
+		}
+		previous = ""
+	}
+	return d.build(checked, nil, nil, false)
+}
+
+func (d *moduleCompiler) functions(checked *CheckedPackage, plan *functionPlan, selected map[string]bool, update bool, state js.Value) ([]byte, error) {
+	var base []byte
+	if update {
+		old := state.Get("image")
+		if old.Type() != js.TypeObject {
+			return nil, errors.New("missing function base")
+		}
+		base = make([]byte, old.Length())
+		if js.CopyBytesToGo(base, old) != len(base) {
+			return nil, errors.New("short function base")
+		}
+	}
+	var image []byte
+	if len(selected) == 0 {
+		image = base
+	} else {
+		var err error
+		image, err = d.build(checked, nil, selected, update)
+		if err != nil {
+			return nil, err
+		}
+		if update {
+			if d.stats.Type() == js.TypeObject {
+				d.stats.Set("patchBytes", len(image))
+			}
+			image, err = jsimage.ReplaceFunctions(base, image, d.symbols)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if d.stats.Type() == js.TypeObject {
+		names := js.Global().Get("Array").New()
+		for _, n := range plan.names {
+			if selected[n] {
+				names.Call("push", n)
+			}
+		}
+		d.stats.Set("compiledFunctions", names)
+		d.stats.Set("reusedFunctions", len(plan.names)-len(selected))
+	}
+	return image, d.context.runContext().Err()
+}
+
+// A top-level Go function and its nested closures form one replacement
+// unit. Keep the closure ABI private to the enclosing body.
+func functionSymbols(m llvm.Module, selected map[string]bool) []string {
+	var symbols []string
+	for f := m.FirstFunction(); !f.IsNil(); f = llvm.NextFunction(f) {
+		if f.IsDeclaration() {
+			continue
+		}
+		name := f.Name()
+		root, _, _ := strings.Cut(name, "$")
+		if selected[root] {
+			symbols = append(symbols, name)
+		}
+	}
+	slices.Sort(symbols)
+	return symbols
+}
+
+func (d *moduleCompiler) build(checked *CheckedPackage, edits *editPlan, selected map[string]bool, update bool) ([]byte, error) {
+	c := d.context
+	input, err := checked.BuildSSA()
+	if err != nil {
+		return nil, err
+	}
+	d.mark("ssa")
+	if err := c.runContext().Err(); err != nil {
+		return nil, err
+	}
+	rt := c.Imports[llssa.PkgRuntime]
+	var out llssa.Package
+	switch {
+	case update:
+		out, err = jsnative.LowerFunctions(input, checked.Syntax, rt, d.globals, d.noRecover, selected)
+	case selected != nil:
+		out, err = jsnative.LowerEditable(input, checked.Syntax, rt, d.globals, d.noRecover, selected)
+	default:
+		out, err = jsnative.Lower(input, checked.Syntax, rt, d.globals, d.noRecover)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -93,21 +260,27 @@ func (c *Context) emitJSModule(pkg *Package) ([]byte, error) {
 			return nil, err
 		}
 	}
-	mark("ir")
-	level := uint32(2)
-	if value := exports.Get("optLevel"); value.Type() == js.TypeNumber {
-		level = uint32(value.Int())
+	d.symbols = nil
+	if selected != nil {
+		d.symbols = functionSymbols(out.Module(), selected)
+		for name := range selected {
+			if _, found := slices.BinarySearch(d.symbols, name); !found {
+				out.Prog.Dispose()
+				return nil, errors.New("missing editable function " + name)
+			}
+		}
 	}
-	var leaves []byte
-	if value := exports.Get("noSuspend"); value.Type() == js.TypeString {
-		leaves = []byte(value.String())
-	}
-	stats := exports.Get("compileStats")
-	if stats.Type() != js.TypeObject {
-		return llivm.CompileModule(out, nil, level, leaves)
-	}
+	d.mark("ir")
+	level, stats := d.level, d.stats
 	var profile llivm.Profile
-	image, err := llivm.CompileModule(out, &profile, level, leaves)
+	var report *llivm.Profile
+	if stats.Type() == js.TypeObject {
+		report = &profile
+	}
+	image, err := llivm.CompileModule(out, report, level, d.leaves, []byte(strings.Join(d.symbols, "\x00")), update)
+	if report == nil {
+		return image, err
+	}
 	if err == nil {
 		stats.Set("optLevel", int(level))
 		stats.Set("functions", profile.Functions)

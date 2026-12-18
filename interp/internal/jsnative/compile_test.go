@@ -16,8 +16,10 @@ import (
 	"github.com/xgo-dev/llvm"
 )
 
-func TestLower(t *testing.T) {
-	const api = "github.com/xgo-dev/llgo/interp/testdata/lli/api"
+const api = "github.com/xgo-dev/llgo/interp/testdata/lli/api"
+
+func nativeImports(t *testing.T) interp.Imports {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "native.zip")
 	cmd := exec.Command("go", "run", "../../../chore/wasmimports", "-native", "-o", path, api, "sync/atomic")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -31,6 +33,11 @@ func TestLower(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return imports
+}
+
+func TestLower(t *testing.T) {
+	imports := nativeImports(t)
 	ctx := &interp.Context{Imports: imports}
 	checked, err := ctx.CheckPackage("main", map[string][]byte{
 		"main.go": []byte(`package main
@@ -119,5 +126,104 @@ func main() {
 	}
 	if strings.Contains(ir, "llgo_invoke") {
 		t.Error("unexpected interpreter bridge")
+	}
+}
+
+func TestLowerFunctions(t *testing.T) {
+	imports := nativeImports(t)
+	rt := imports[llssa.PkgRuntime]
+	ctx := &interp.Context{Imports: imports}
+	checked, err := ctx.CheckPackage("main", map[string][]byte{
+		"main.go": []byte(`package main
+type T struct{}
+type Other struct{ T }
+var seed int
+func (T) Update(n int) int { return helper(n) + seed }
+func helper(n int) int { return n * 2 }
+func nested() func() func(int) int {
+	return func() func(int) int { return func(n int) int { return helper(n) } }
+}
+func box(n int) any { return n }
+func boxed() any { return box(5) }
+func sink(*int) {}
+func catch() {}
+func (T) Call() {}
+func demo() int { x := 4; sink(&x); defer catch(); return x }
+func main() { println(demo()); Other{}.Call() }
+`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := checked.BuildSSA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	globals := map[string]bool{"__llgo_module_nocallers": true}
+	for _, names := range []map[string]bool{nil, {"main.missing": true}} {
+		if _, err := jsnative.LowerFunctions(pkg, checked.Syntax, rt, globals, nil, names); err == nil {
+			t.Fatalf("accepted invalid selection %v", names)
+		}
+	}
+	names := map[string]bool{"main.T.Update": true, "main.nested": true, "main.demo": true, "main.boxed": true}
+	update, err := jsnative.LowerFunctions(pkg, checked.Syntax, rt, globals, nil, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer update.Prog.Dispose()
+	m := update.Module()
+	if err := llvm.VerifyModule(m, llvm.ReturnStatusAction); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"main.T.Update", "main.nested", "main.nested$1", "main.nested$1$1"} {
+		if f := m.NamedFunction(name); f.IsNil() || f.IsDeclaration() {
+			t.Errorf("missing selected function or nested closure %s", name)
+		}
+	}
+	if f := m.NamedFunction("main.boxed"); f.IsNil() || !strings.Contains(f.String(), "@main.box(") {
+		t.Error("editable boxing call was folded into its caller")
+	}
+	if !strings.Contains(m.NamedFunction("main.T.Update").String(), "CooperativeSafepoint") {
+		t.Error("update depends on current callee cost")
+	}
+	if f := m.NamedFunction("main.helper"); f.IsNil() || !f.IsDeclaration() {
+		t.Error("unchanged callee must be external")
+	}
+	if g := m.NamedGlobal("main.seed"); g.IsNil() || !g.IsDeclaration() {
+		t.Error("package state must be external")
+	}
+	if f := m.NamedFunction("main.demo"); f.IsNil() || !strings.Contains(f.String(), "runtime.StartRecoverFrame") {
+		t.Error("updated caller assumed unchanged callee cannot recover")
+	}
+	for _, name := range []string{"main.init", "main.main", "main.Other.Update", "main.Other.Call"} {
+		if !m.NamedFunction(name).IsNil() {
+			t.Errorf("unexpected symbol %s in update", name)
+		}
+	}
+
+	// Future versions of sink may retain x. Future versions of catch or
+	// Call may use recover, even through a promoted method wrapper.
+	names = map[string]bool{"main.sink": true, "main.catch": true, "main.T.Call": true, "main.helper": true, "main.box": true}
+	base, err := jsnative.LowerEditable(pkg, checked.Syntax, rt, globals, nil, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Prog.Dispose()
+	m = base.Module()
+	if err := llvm.VerifyModule(m, llvm.ReturnStatusAction); err != nil {
+		t.Fatal(err)
+	}
+	if f := m.NamedFunction("main.boxed"); f.IsNil() || !strings.Contains(f.String(), "@main.box(") {
+		t.Error("editable boxing call was folded into its caller")
+	}
+	if !strings.Contains(m.NamedFunction("main.T.Update").String(), "CooperativeSafepoint") {
+		t.Error("caller depends on current callee cost")
+	}
+	demo := m.NamedFunction("main.demo").String()
+	if !strings.Contains(demo, "runtime.Alloc") || !strings.Contains(demo, "runtime.StartRecoverFrame") {
+		t.Error("caller assumed current escape or recover behavior")
+	}
+	if !strings.Contains(m.NamedFunction("main.(*Other).Call").String(), "StartRecoverFrameAlias") {
+		t.Error("promoted wrapper lost recover alias")
 	}
 }

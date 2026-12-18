@@ -453,3 +453,67 @@ On a hit the progress sequence is `ready`, `go`, `reused`. With profiling
 enabled, `reusedMs` covers the interval after `go` through type checking
 and updating the copy. Measure the whole promise to include worker startup,
 input handling and the transfer back to the caller.
+
+### Recompile changed functions (5.13)
+
+Use `incremental: "function"` for logic edits in the one-shot browser
+compiler. Keep the runtime host alive and pass the same compiled compiler
+object between calls. The result is a complete, runnable side module.
+The host loads it through the usual `interp.Run` path on the next start.
+This does not replace code inside an already running game.
+
+```js
+const wasm = await WebAssembly.compileStreaming(fetch("compiler/host.wasm"));
+async function build(files) {
+    const start = performance.now();
+    const result = await Go.compileInWorker({
+        loader: "compiler/wasm_exec.js", wasm, entry: "build",
+        args: [files], incremental: "function", profile: true, optLevel: 2
+    });
+    console.log(performance.now() - start, result.reusedCode, result.stats);
+    return result.image;
+}
+```
+
+Rebuild the compiler archive with `bash build-host.sh --with-compiler` in
+`benchmark/wasm/lli` before rebuilding the compiler Wasm and loaders. The
+native compiler and Asyncify entry points have new arguments. Use the
+matching dynamic host and compiler with `llgo.wasm.nocallers`, a native
+import archive loaded via `ReadImports`, and a single generated Go source
+file. Choose the loader URL and exported build entry for your host.
+The default settings and `incremental: true` retain their previous behavior.
+Switching between numeric and function edits starts a new cache.
+
+1. Every call checks the complete Go source. The compiler fingerprints
+   declarations, file identity and the import archive separately from each
+   function or method body. XGo line directives may move without changing
+   the surrounding code. There is no retained compiler heap.
+2. The first build gives each editable function a distinct exported slot.
+   Cross-function calls stay opaque during LLVM optimization. Escape
+   analysis, recovery, polling and suspension are conservative at these
+   boundaries. A body edit cannot invalidate a caller by changing a fact
+   that was inlined or inferred from the previous body. This can cost
+   runtime performance compared with a normal optimized build.
+3. On an edit, only the selected source bodies and their nested closures
+   enter function lowering. Unchanged declarations remain visible. LLVM,
+   LLD and Asyncify process the update. The merger checks signatures,
+   resolves calls and globals by name, then replaces the selected code
+   bodies in a copy. Table slots, imports, data and all other function
+   indices stay fixed. Identical source can reuse the whole module.
+4. Changes to declarations, signatures, initializers or the order in
+   which Go initializes package variables rebuild the base.
+   New imports, incompatible GC frame maps, a changed closure set, private
+   addresses, unsupported instructions or incompatible exports also cause
+   a full build. Generic function declarations and compiler pragmas disable
+   this optimization. Source errors are reported to the caller.
+
+On a hit `reusedCode` is true. With `profile: true`, `stats.compiledFunctions`
+lists the selected top-level Go symbols and `stats.reusedFunctions` counts
+the remaining source functions. `stats.functions` counts LLVM definitions,
+including generated helpers. `stats.patchBytes` is the intermediate module
+size when a patch was attempted. A rejected update can report a
+`stats.fallback` reason. A successful edit normally emits `ready`, `go`,
+`ssa`, `ir`, `reused`. The last interval includes backend work and merging.
+Measure the promise for total elapsed time. It includes Worker creation
+and copying the full image back, and excludes initial compiler preparation
+and restarting the game.

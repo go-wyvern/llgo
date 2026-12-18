@@ -855,10 +855,84 @@ A fresh Chrome process rebuilt the edited source with the same template
 option and no cache. Its Wasm SHA-256 matched the incrementally edited
 image. Both the fresh and restored games passed the sand and water test.
 
-This measures the numeric edit path. Changes to program logic still
-require full compilation. See [the supported edit forms](../../../doc/design/wasm-modules.md#reuse-generated-code-for-numeric-edits).
+This measures the numeric edit path. In that mode a logic edit
+requires full compilation. See [the supported edit forms](../../../doc/design/wasm-modules.md#reuse-generated-code-for-numeric-edits).
 
 O1 had the lowest elapsed time in this comparison. O0 spent more time in
 Asyncify and produced a larger module. O2 remains the default for callers
 that have not selected a level. In this sample it used 224 MiB less linear
 memory than O1 and produced the smallest image.
+
+## 5.13 · Function edits in the browser
+
+Pass [`incremental: "function"`](../../../doc/design/wasm-modules.md#recompile-changed-functions-513)
+on every call. The numeric template option above remains available.
+Rebuild the compiler archive and both loaders. The normal runtime still
+receives a complete side module.
+
+The following timings use the 30746682 source archive in headless Chrome
+on macOS arm64. Each editing session used O2, one live runtime and a
+single compiled compiler object across edits. Each call created a fresh
+Worker. Times cover the entire `Go.compileInWorker` promise, from Worker
+startup and XGo to receiving the complete game module. They exclude
+initial compiler preparation, starting the game and rendering. The first build
+took 39.75 s and produced 2,060,258 bytes, including
+1,382 Wasm function bodies for 22 top-level Go functions and
+methods plus closures, runtime glue and generated helpers.
+
+| Change | Worker time (ms) | Go functions rebuilt | Wasm bodies changed |
+| --- | ---: | ---: | ---: |
+| Add a branch in `render_frame` | 503, 473, 485 | 1 | 1 |
+| Restore `render_frame` | 421, 408, 412 | 1 | 1 |
+| Invert a comparison in `tick_particles` | 1451 | 1 | 1 |
+| Restore `tick_particles` | 1406 | 1 | 1 |
+| Edit `detect_pen` and `render_frame` together | 499 | 2 | 2 |
+| Submit identical source | 394 | 0 | 0 |
+
+Each edit started from the original program. The image checker compared
+body hashes and sections with the original version. Only the code section
+changed for these logic edits. Reverting the source reproduced the full
+original SHA-256. The particle loop contains nested closures. Its update
+lowered the enclosing function and its closures, of which only
+`main.(*Game).tick_particles$1$1` changed in the final Wasm.
+The two-file test changed one comparison and reordered two drawing calls.
+
+A second session compiled the particle change in 1169 ms, assembled
+a 69,792-byte patch and ran the edited image.
+Both the drawing and particle edits matched independent full builds
+with the same editable settings byte for byte. Adding an integer field to
+a sprite invalidated the layout and required 27.59 s for a full build.
+The sub-second goal held for the drawing and two-file examples.
+The particle edit exceeded the goal. In the second session, 462 ms went
+to Asyncify and cleanup, 199 ms to LLVM optimization and 72 ms to Wasm
+code generation. XGo took 212 ms. At O0 the particle body contained
+private memory offsets and the edit fell back to a complete build.
+Timings depend on the game, host, hardware and concurrent work.
+
+The dynamic linker received exactly the bytes produced by the worker.
+With sand and water visible on the canvas, the restored game averaged
+60.00 script updates per second over 30 seconds. The modified particle
+loop averaged 60.00 over another 30 seconds. Its p95 update interval was
+17.56 ms and its maximum was 23.79 ms. The probe counts the script's
+per-loop key query, independent of display presentation.
+
+### First build cost
+
+A separate 30.63 s O2 cold build in the layout test spent 7.52 s lowering
+SSA to LLVM IR, 7.15 s optimizing it, 7.81 s emitting Wasm, 0.033 s linking
+and 6.73 s in Asyncify and cleanup. The remaining time includes Worker
+startup, XGo, checking, SSA construction, verification and handoff.
+
+For the same generated Go input, a desktop LLVM IR inspection with all 53
+editable symbols kept as roots found 4,572 initial definitions. Running
+`globaldce` alone left 1,377 definitions. The number of reflection bridges
+(`$c` and `$m`) fell from 3,186 to 2. The current browser pipeline already
+runs this pass. Avoiding emission of unreachable bridge bodies earlier
+could reduce lowering work. That would leave a separate cost in the method
+wrappers for embedded Go types. Of the 1,319 other main-package methods,
+1,291 referenced SPX calls. Their retention must take account of interface
+dispatch and reflection, including callbacks used only by the host.
+
+In the browser artifact, the 53 source functions and closures occupied
+119,151 bytes of the 1,862,706-byte code section (6.4 percent). This is a
+size breakdown. It does not predict how much compile time can be saved.

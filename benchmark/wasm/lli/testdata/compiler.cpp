@@ -14,7 +14,92 @@
 #include "llvm/Support/FileOutputBuffer.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/Module.h"
 #include <vector>
+
+// Editable definitions must look opaque to their callers, even to LLVM
+// passes that infer attributes or fold calls without inlining. Substitute
+// declarations until the optimizer finishes, then bind calls back before
+// object emission. No trampoline or second instance is needed at runtime.
+namespace {
+struct Editable {
+    std::vector<std::string> exports;
+    std::vector<std::pair<std::string, std::string>> declarations;
+
+    void publish(llvm::GlobalValue &v) {
+        v.setLinkage(llvm::GlobalValue::ExternalLinkage);
+        v.setVisibility(llvm::GlobalValue::DefaultVisibility);
+        v.setDSOLocal(false);
+        v.setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::None);
+        exports.emplace_back("--export=" + v.getName().str());
+    }
+
+    bool isolate(llvm::Module &m, llvm::StringRef list) {
+        while (!list.empty()) {
+            auto split = list.split('\0');
+            list = split.second;
+            auto *f = m.getFunction(split.first);
+            if (!f || f->isDeclaration())
+                return false;
+            publish(*f);
+            auto *decl = llvm::Function::Create(f->getFunctionType(),
+                llvm::GlobalValue::ExternalLinkage, "__llgo_edit_call", m);
+            decl->setCallingConv(f->getCallingConv());
+            f->replaceAllUsesWith(decl);
+            declarations.emplace_back(f->getName().str(), decl->getName().str());
+
+            // Use a named GOT import for the frame map. The name includes
+            // every bitmap word. A different layout cannot resolve to the
+            // previous function's map when stitching the new body.
+            auto *g = m.getNamedGlobal(f->getName().str() + "$gcmap");
+            if (!g || !g->hasInitializer())
+                continue;
+            std::string name = g->getName().str();
+            auto *init = g->getInitializer();
+            if (!init->getType()->isStructTy())
+                return false;
+            for (unsigned i = 0; i < init->getType()->getStructNumElements(); ++i) {
+                auto *word = llvm::dyn_cast_or_null<llvm::ConstantInt>(init->getAggregateElement(i));
+                if (!word || word->getBitWidth() != 32)
+                    return false;
+                name += "." + std::to_string(word->getZExtValue());
+            }
+            g->setName(name);
+            publish(*g);
+        }
+        return true;
+    }
+
+    bool bind(llvm::Module &m) {
+        for (const auto &pair : declarations) {
+            auto *f = m.getFunction(pair.first);
+            if (!f || f->isDeclaration())
+                return false;
+            if (auto *decl = m.getFunction(pair.second)) {
+                decl->replaceAllUsesWith(f);
+                decl->eraseFromParent();
+            }
+            // LLGo names immutable boxes and string bytes by a digest of
+            // their contents. Publish only constants used by an editable
+            // body, so the patch can refer to them without private offsets.
+            // A new constant still needs a new base with its data segment.
+            for (auto &block : *f) {
+                for (auto &inst : block) {
+                    for (auto &operand : inst.operands()) {
+                        auto *g = llvm::dyn_cast<llvm::GlobalVariable>(operand.get());
+                        if (g && g->isConstant() && g->hasInitializer() && g->hasLocalLinkage() &&
+                            (g->getName().starts_with("_llgo_ifacebox$") ||
+                             g->getName().starts_with("__llgo_noscan_string$")))
+                            publish(*g);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+};
+} // namespace
 
 LLD_HAS_DRIVER(wasm)
 
@@ -62,7 +147,8 @@ const char *llgo_lld_input(size_t *size) {
     return object;
 }
 
-static const char *linkObject(const char *input, size_t len, bool native, size_t *size) {
+static const char *linkObject(const char *input, size_t len, bool native, size_t *size,
+                              Editable *edits = nullptr, bool patch = false) {
     static llvm::SmallString<0> diagnostics;
     object = input;
     objectSize = len;
@@ -70,16 +156,25 @@ static const char *linkObject(const char *input, size_t len, bool native, size_t
     diagnostics.clear();
     // Native LLGo imports the shared GC chain and other external data.
     // Script-ABI modules also publish callbacks for lookup by name.
-    const char *args[] = {
+    std::vector<const char *> args = {
         "wasm-ld", "--experimental-pic", "-shared", "--no-entry",
         native ? "--allow-undefined" : "--import-undefined",
-        "--export=main.init", "--export=main.main",
         "--gc-sections", "--threads=1", "--error-limit=0",
         "--export-if-defined=main.$llgo.edit.i", "--export-if-defined=main.$llgo.edit.f",
-        "script.o", "-o", "-", "--export-dynamic"
+        "script.o", "-o", "-"
     };
+    if (!patch) {
+        args.push_back("--export=main.init");
+        args.push_back("--export=main.main");
+    }
+    if (!native)
+        args.push_back("--export-dynamic");
+    if (edits) {
+        for (auto &arg : edits->exports)
+            args.push_back(arg.c_str());
+    }
     llvm::raw_svector_ostream err(diagnostics);
-    auto argv = llvm::ArrayRef(args).drop_back(native ? 1 : 0);
+    auto argv = llvm::ArrayRef(args);
     bool ok = lld::wasm::link(argv, llvm::nulls(), err, false, false);
     lld::CommonLinkerContext::destroy();
     object = nullptr;
@@ -113,7 +208,8 @@ static unsigned definitions(LLVMModuleRef mod) {
 
 // The caller retains ownership of the module. Optimize it in place, then
 // pass the resulting PIC object to LLD without writing a temporary file.
-const char *llgo_compile_native(LLVMModuleRef mod, size_t *size, double *profile, unsigned level) {
+const char *llgo_compile_native(LLVMModuleRef mod, size_t *size, double *profile, unsigned level,
+                                const char *names, size_t length, unsigned patch) {
     static std::string diagnostic;
     static LLVMTargetRef target;
     const char *triple = "wasm32-unknown-emscripten";
@@ -150,6 +246,9 @@ const char *llgo_compile_native(LLVMModuleRef mod, size_t *size, double *profile
         if (LLVMGetTargetFromTriple(triple, &target, &msg))
             return failure();
     }
+    Editable edits;
+    if (length && !edits.isolate(*llvm::unwrap(mod), llvm::StringRef(names, length)))
+        return "could not isolate editable functions";
     LLVMSetTarget(mod, triple);
     if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &msg))
         return failure();
@@ -185,6 +284,10 @@ const char *llgo_compile_native(LLVMModuleRef mod, size_t *size, double *profile
         profile[3] = definitions(mod);
         start = emscripten_get_now();
     }
+    if (!edits.bind(*llvm::unwrap(mod))) {
+        LLVMDisposeTargetMachine(machine);
+        return "could not restore editable functions";
+    }
     LLVMMemoryBufferRef obj = nullptr;
     bool failed = LLVMTargetMachineEmitToMemoryBuffer(machine, mod, LLVMObjectFile, &msg, &obj);
     LLVMDisposeTargetMachine(machine);
@@ -198,7 +301,7 @@ const char *llgo_compile_native(LLVMModuleRef mod, size_t *size, double *profile
         profile[5] = LLVMGetBufferSize(obj);
         start = emscripten_get_now();
     }
-    const char *result = linkObject(LLVMGetBufferStart(obj), LLVMGetBufferSize(obj), true, size);
+    const char *result = linkObject(LLVMGetBufferStart(obj), LLVMGetBufferSize(obj), true, size, &edits, patch);
     LLVMDisposeMemoryBuffer(obj);
     if (profile) {
         profile[6] = emscripten_get_now() - start;

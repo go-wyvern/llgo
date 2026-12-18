@@ -14,7 +14,7 @@ extern "C" void llgo_release_linked();
 
 // Only called on the object just linked by our LLD.
 extern "C" const char *llgo_asyncify(const char *data, size_t *size,
-                                    const char *leaves, size_t length, uint32_t *count) {
+                                    const char *leaves, size_t length, uint32_t *count, uint32_t editable) {
     wasm::Module module;
     module.features.setMutableGlobals();
     module.features.setExceptionHandling();
@@ -62,10 +62,26 @@ extern "C" const char *llgo_asyncify(const char *data, size_t *size,
         if (*count)
             options.arguments["asyncify-imports"] = "env.*";
     }
+    if (editable) {
+        // A new body could suspend even when the previous one could not.
+        // Propagate that fact through callers in the base, before caching.
+        std::string entries;
+        for (auto& ex : module.exports) {
+            if (ex->kind == wasm::ExternalKind::Function) {
+                if (!entries.empty())
+                    entries += ',';
+                entries += ex->getInternalName()->toString();
+            }
+        }
+        options.arguments["asyncify-addlist"] = entries;
+        options.arguments["asyncify-propagate-addlist"] = "1";
+    }
     wasm::PassRunner runner(&module, options);
     // Native packages can have hundreds of identical promoted-method
     // wrappers. Deduplicate before instrumenting their control flow.
-    runner.add("duplicate-function-elimination");
+    // Editable symbols require independent code slots even when identical.
+    if (!editable)
+        runner.add("duplicate-function-elimination");
     runner.add("asyncify");
     // Asyncify introduces state tests and branches around suspending calls.
     // Fold redundant operations before assigning the final locals.
