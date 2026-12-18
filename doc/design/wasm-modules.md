@@ -31,13 +31,18 @@ switching only `Mode` lets the same caller produce either kind of program.
 | Mode | Compile output for a browser | Host build tag for Run |
 | --- | --- | --- |
 | `interp.Interpreter` | LLVM text for the wasm32 interpreter ABI | `llgo.lli` |
-| `interp.JIT` | A dynamic Wasm module built on the development machine | `llgo.dylink` |
+| `interp.JIT` | A dynamic Wasm module | `llgo.dylink` |
 | `interp.Auto` (zero) | Format selected by Target, defaulting to LLVM text inside js/wasm | Depends on the image |
 
 With an empty target on the desktop, Auto and JIT build a native LLGo
 JIT image. Auto with `TargetJSWasm` preserves the standalone browser
-image. In a browser the current compiler can generate interpreter IR.
-Requesting JIT compilation there returns `interp.ErrUnsupported`.
+image. A browser host built with `llgo.lli,llgo.wasmcompiler` and the
+[static compiler archive](../../benchmark/wasm/lli/README.md#52--static-webassembly-backend-and-lld)
+can also select `interp.JIT`. The Go frontend checks the same source subset
+and uses the same `Context.Imports` as the interpreter. `Compile` lowers it
+to LLVM IR, then calls the linked WebAssembly backend and LLD in memory.
+Without that compiler, browser JIT requests return `interp.ErrUnsupported`.
+The script uses the word ABI identified by `__llgo_script_v1`.
 
 `Run` uses only the bytes to choose a backend. It accepts trusted
 interpreter text and bitcode, dynamic Wasm, standalone browser images

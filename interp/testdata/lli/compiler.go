@@ -53,4 +53,19 @@ func compileAndRun(c *interp.Context) {
 		}
 	}
 	println("compiler ok")
+
+	// Exercise the public compiler separately from the post-ABI fixture.
+	jit := interp.NewContext(interp.JIT)
+	if code, err := jit.Compile("bad.go", []byte("package main; func main() { missing() }")); err == nil || code != nil {
+		panic("invalid source accepted")
+	}
+	code, err := jit.Compile("main.go", []byte("package main; func main() {}"))
+	if err != nil {
+		panic(err)
+	}
+	if !bytes.HasPrefix(code, []byte("\x00asm")) || !bytes.Contains(code, []byte("dylink.0")) ||
+		!bytes.Contains(code, []byte("__llgo_script_v1")) || jit.Mode != interp.JIT {
+		panic("JIT did not produce a script module")
+	}
+	println("jit compile ok")
 }
