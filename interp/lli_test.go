@@ -38,3 +38,44 @@ func TestLLIHandles(t *testing.T) {
 		}
 	}
 }
+
+func TestLLIReentrantCallback(t *testing.T) {
+	var s lliSession
+	var cb func(int) int
+	s.callback = func(name string, w *[6]uint64) (uint64, error) {
+		if s.close() {
+			t.Fatal("closed a busy module")
+		}
+		if name != "inc" || w[0] != 40 {
+			t.Fatalf("bad captures: %s %v", name, w)
+		}
+		if w[4] == 2 {
+			return uint64(cb(1) + 1), nil
+		}
+		return w[0] + w[4], nil
+	}
+	cb = s.makeCallback(reflect.TypeOf(cb), lliClosure{"inc", [4]uint64{40}}).Interface().(func(int) int)
+	if got := cb(2); got != 42 || s.err != nil {
+		t.Fatalf("%d, %v", got, s.err)
+	}
+	if !s.close() || !s.close() || cb(2) != 0 {
+		t.Fatal("late callback entered closed module")
+	}
+}
+
+func TestLLIDrain(t *testing.T) {
+	var s lliSession
+	var n int
+	s.dispose = func() { n++ }
+	s.enter()
+	s.enter()
+	s.drain.Store(true)
+	s.leave()
+	if s.enter() || n != 0 {
+		t.Fatal("unexpected admission or disposal while draining")
+	}
+	s.leave()
+	if n != 1 || !s.close() || n != 1 {
+		t.Fatal("expected exactly one disposal")
+	}
+}

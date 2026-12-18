@@ -1,3 +1,5 @@
+//go:build llgo && js && wasm && llgo.lli
+
 package main
 
 import (
@@ -22,5 +24,6 @@ func main() {
 			panic("wrong result")
 		}
 	}
+	checkEvents(c)
 	println("lli ok")
 }

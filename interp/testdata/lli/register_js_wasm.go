@@ -9,4 +9,8 @@ import (
 
 func init() {
 	interp.RegisterLLIFunc("github.com/xgo-dev/llgo/interp/testdata/lli/api.New", host1.New)
+	interp.RegisterLLIFunc("github.com/xgo-dev/llgo/interp/testdata/lli/api.Raise", host1.Raise)
+	interp.RegisterLLIFunc("github.com/xgo-dev/llgo/interp/testdata/lli/api.Send", host1.Send)
+	interp.RegisterLLIFunc("github.com/xgo-dev/llgo/interp/testdata/lli/api.Subscribe", host1.Subscribe)
+	interp.RegisterLLIFunc("github.com/xgo-dev/llgo/interp/testdata/lli/api.WaitNextFrame", host1.WaitNextFrame)
 }

@@ -28,8 +28,13 @@ static GenericValue dispatch(llvm::FunctionType *, llvm::ArrayRef<GenericValue> 
 }
 
 static LLVMContextRef ctx;
-static LLVMModuleRef module;
-static LLVMExecutionEngineRef engine;
+struct Worker {
+    LLVMModuleRef module;
+    LLVMExecutionEngineRef engine;
+    bool busy;
+    Worker *next;
+};
+static Worker primary;
 static char *error;
 
 static void clearError() {
@@ -38,6 +43,7 @@ static void clearError() {
 }
 
 static int fail(const char *msg) {
+    clearError();
     error = LLVMCreateMessage(msg);
     return 0;
 }
@@ -58,17 +64,28 @@ extern "C" {
 const char *llgo_lli_error() { return error; }
 
 void llgo_lli_unload() {
-    if (engine) LLVMDisposeExecutionEngine(engine);
-    else if (module) LLVMDisposeModule(module);
-    if (ctx) LLVMContextDispose(ctx);
-    engine = nullptr;
-    module = nullptr;
-    ctx = nullptr;
     clearError();
+    for (auto w = &primary; w; w = w->next)
+        if (w->busy) {
+            fail("interpreter still running");
+            return;
+        }
+    while (auto w = primary.next) {
+        primary.next = w->next;
+        LLVMDisposeExecutionEngine(w->engine);
+        delete w;
+    }
+    if (primary.engine) LLVMDisposeExecutionEngine(primary.engine);
+    else if (primary.module) LLVMDisposeModule(primary.module);
+    if (ctx) LLVMContextDispose(ctx);
+    primary = {};
+    ctx = nullptr;
 }
 
 int32_t llgo_lli_load(const char *data, uint32_t size) {
     llgo_lli_unload();
+    if (error) return 0;
+    auto &module = primary.module;
     if (!data || !size) return fail("empty module");
     LLVMLinkInInterpreter();
     ctx = LLVMContextCreate();
@@ -94,18 +111,49 @@ int32_t llgo_lli_load(const char *data, uint32_t size) {
     }
     for (auto name : {"lle_X_llgo_invoke", "lle_X_llgo_string", "lle_X_llgo_closure"})
         LLVMAddSymbol(name, reinterpret_cast<void *>(&dispatch));
-    if (LLVMCreateInterpreterForModule(&engine, module, &error)) {
+    if (LLVMCreateInterpreterForModule(&primary.engine, module, &error)) {
         module = nullptr; // The engine consumes the module even on failure.
         return 0;
     }
     return 1;
 }
 
-static uint64_t call(LLVMValueRef fn, unsigned n, const uint64_t *args) {
+// LLVMRunFunction drains the interpreter stack. If a host callback re-enters
+// while its caller is suspended, use a second stack in the same Wasm heap.
+// Reuse idle interpreters even if callbacks resume in a different order.
+static Worker *acquire() {
+    auto w = &primary;
+    while (w->busy && w->next) w = w->next;
+    if (!w->busy) return w;
+
+    auto copy = LLVMCloneModule(primary.module);
+    // CloneModule preserves global order. Redirect all uses to the original
+    // storage before the new interpreter initializes its own globals.
+    auto g = LLVMGetFirstGlobal(primary.module);
+    while (auto clone = LLVMGetFirstGlobal(copy)) {
+        auto addr = reinterpret_cast<uintptr_t>(LLVMGetPointerToGlobal(primary.engine, g));
+        auto word = LLVMConstInt(LLVMInt32TypeInContext(ctx), addr, 0);
+        LLVMReplaceAllUsesWith(clone, LLVMConstIntToPtr(word, LLVMTypeOf(clone)));
+        LLVMDeleteGlobal(clone);
+        g = LLVMGetNextGlobal(g);
+    }
+    LLVMExecutionEngineRef target;
+    if (LLVMCreateInterpreterForModule(&target, copy, &error)) return nullptr;
+    w->next = new Worker{copy, target, false, nullptr};
+    return w->next;
+}
+
+static uint64_t call(const char *name, unsigned n, const uint64_t *args) {
+    auto w = acquire();
+    if (!w) return 0;
+    auto fn = LLVMGetNamedFunction(w->module, name);
+    if (!matches(fn, n)) return fail("missing callback or invalid signature");
     LLVMGenericValueRef argv[6];
     for (unsigned i = 0; i < n; ++i)
         argv[i] = LLVMCreateGenericValueOfInt(LLVMInt64TypeInContext(ctx), args[i], 0);
-    auto ret = LLVMRunFunction(engine, fn, n, argv);
+    w->busy = true;
+    auto ret = LLVMRunFunction(w->engine, fn, n, argv);
+    w->busy = false;
     uint64_t value = LLVMGenericValueToInt(ret, 0);
     LLVMDisposeGenericValue(ret);
     for (unsigned i = 0; i < n; ++i) LLVMDisposeGenericValue(argv[i]);
@@ -114,16 +162,14 @@ static uint64_t call(LLVMValueRef fn, unsigned n, const uint64_t *args) {
 
 uint64_t llgo_lli_run() {
     clearError();
-    if (!engine) return fail("no loaded module");
-    return call(LLVMGetNamedFunction(module, "main.main"), 0, nullptr);
+    if (!primary.engine) return fail("no loaded module");
+    return call("main.main", 0, nullptr);
 }
 
 uint64_t llgo_lli_callback(const char *name, const uint64_t *args) {
     clearError();
-    if (!engine || !name || !args) return fail("missing callback arguments or module");
-    auto fn = LLVMGetNamedFunction(module, name);
-    if (!matches(fn, 6)) return fail("missing callback or invalid signature");
-    return call(fn, 6, args);
+    if (!primary.engine || !name || !args) return fail("missing callback arguments or module");
+    return call(name, 6, args);
 }
 
 // EngineBuilder probes the current process. No external libraries are opened.

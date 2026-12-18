@@ -170,3 +170,24 @@ at most one result. Integers, float64 bits and booleans are passed by
 value. Object and string handles refer to Go values retained for this run.
 This ABI is separate from arbitrary LLGo post-ABI IR and the scalar Step
 benchmarks. It does not implement variadic calls or multiple results.
+
+## 4.5 · Persistent and reentrant callbacks
+
+Use `module, err := ctx.StartLLI(ir)` for a program that subscribes to
+events. The module retains closures and host handles after main returns.
+Stop event delivery before `module.Close()`. Close reports a busy module
+if a callback is still suspended. Late calls after Close return zero.
+`ctx.RunIR` is the one-shot form. It closes the module after main.
+
+The host test above also calls a closure synchronously from the host,
+checks shared global storage, invokes it again after GC and exercises
+a simulated frame wait (Go sleep and GC). A host panic stops further
+host dispatch and appears in `module.Err()`. This is a host error boundary,
+not Go stack unwinding across the C++ interpreter.
+
+Each closure captures up to four words and accepts up to two arguments.
+LLVMRunFunction drains its execution stack. For nested calls we lazily
+allocate another interpreter stack in the same Wasm instance, redirect
+its globals to the original storage and reuse it on later calls.
+Memory grows with maximum nesting and the number of handles retained
+until Close. Only one live program per single-threaded worker is supported.

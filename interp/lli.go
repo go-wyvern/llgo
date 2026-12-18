@@ -5,6 +5,7 @@ import (
 	"math"
 	"reflect"
 	"sync"
+	"sync/atomic"
 )
 
 var lliFunctions sync.Map
@@ -24,8 +25,12 @@ func RegisterLLIFunc(name string, fn any) {
 // The LLVM interpreter only sees scalar words. Keep objects in scanned Go
 // storage for this session, including while a host method triggers GC.
 type lliSession struct {
-	objects []reflect.Value
-	err     error
+	objects  []reflect.Value
+	running  atomic.Int32 // active interpreter stacks, -1 once closed
+	drain    atomic.Bool
+	dispose  func()
+	callback func(string, *[6]uint64) (uint64, error)
+	err      error
 }
 
 func (s *lliSession) hold(v reflect.Value) uint64 {
@@ -49,6 +54,11 @@ func (s *lliSession) decode(t reflect.Type, word uint64) reflect.Value {
 		v.SetBool(word != 0)
 	case reflect.Float64:
 		v.SetFloat(math.Float64frombits(word))
+	case reflect.Func:
+		if word != 0 {
+			closure := s.object(word).Interface().(lliClosure)
+			return s.makeCallback(t, closure)
+		}
 	case reflect.String, reflect.Pointer, reflect.Struct, reflect.Slice, reflect.Interface:
 		if word != 0 {
 			v.Set(s.object(word))
@@ -116,4 +126,75 @@ func (s *lliSession) invoke(name string, receiver uint64, words [4]uint64) (resu
 		return s.encode(values[0])
 	}
 	return 0
+}
+
+type lliClosure struct {
+	name     string
+	captures [4]uint64
+}
+
+func (s *lliSession) enter() bool {
+	for {
+		n := s.running.Load()
+		if n < 0 || s.drain.Load() {
+			return false
+		}
+		if s.running.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+func (s *lliSession) leave() {
+	if s.running.Add(-1) == 0 && s.drain.Load() {
+		s.close()
+	}
+}
+
+func (s *lliSession) close() bool {
+	if s.running.CompareAndSwap(0, -1) {
+		s.objects = nil
+		if s.dispose != nil {
+			s.dispose()
+		}
+	}
+	return s.running.Load() < 0
+}
+
+// A subscription may outlive the guest. Drop late calls without entering a
+// closed or replaced interpreter.
+func (s *lliSession) makeCallback(t reflect.Type, closure lliClosure) reflect.Value {
+	if t.IsVariadic() || t.NumIn() > 2 || t.NumOut() > 1 {
+		panic(fmt.Sprintf("unsupported LLI callback %v", t))
+	}
+	return reflect.MakeFunc(t, func(in []reflect.Value) (out []reflect.Value) {
+		if t.NumOut() == 1 {
+			out = []reflect.Value{reflect.Zero(t.Out(0))}
+		}
+		if !s.enter() {
+			return out
+		}
+		defer s.leave()
+		if s.err != nil {
+			return out
+		}
+		defer func() {
+			if r := recover(); r != nil {
+				s.err = fmt.Errorf("interp: LLI callback %q: %v", closure.name, r)
+			}
+		}()
+		var words [6]uint64
+		copy(words[:4], closure.captures[:])
+		for i, v := range in {
+			words[i+4] = s.encode(v)
+		}
+		value, err := s.callback(closure.name, &words)
+		if err != nil {
+			s.err = err
+		}
+		if len(out) > 0 && s.err == nil {
+			out[0] = s.decode(t.Out(0), value)
+		}
+		return out
+	})
 }
